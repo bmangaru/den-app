@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import Foundation
+import Security
 import UIKit
 import UserNotifications
 import WidgetKit
@@ -8,9 +9,10 @@ private let group = "group.com.brianmangaru.den"
 private let layoutKey = "den.layout"
 
 /// Den's native side: Apple Home (HomeBox.swift), this device's battery, the shared layout in
-/// iCloud, the widget's data, "it's done" notifications, and the Hue Bridge (HueLink.swift).
+/// iCloud, the widgets' data and buttons (WidgetSwitch.swift), "it's done" notifications, and the
+/// charging cards on the Lock Screen (ChargeCards.swift).
 public class DenHomeModule: Module {
-  private lazy var home = HomeBox()
+  private let home = HomeBox.shared
   private var cloudWatch: NSObjectProtocol?
   private let store = UserDefaults(suiteName: group) ?? .standard
 
@@ -19,12 +21,15 @@ public class DenHomeModule: Module {
     Events("onHome", "onLayout")
 
     OnCreate {
-      // iCloud sends the layout here when your other device changes it.
+      // Your other device changed something in iCloud: the layout, or what it's charging.
       let cloud = NSUbiquitousKeyValueStore.default
       self.cloudWatch = NotificationCenter.default.addObserver(forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification, object: cloud, queue: .main) { [weak self] _ in
         self?.sendEvent("onLayout", ["text": cloud.string(forKey: layoutKey) ?? ""])
       }
       cloud.synchronize()
+      // The Hue Bridge key from 1.1.0. Nothing uses it anymore.
+      let old: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.brianmangaru.den", kSecAttrAccount as String: "hue"]
+      SecItemDelete(old as CFDictionary)
     }
 
     OnDestroy {
@@ -92,24 +97,6 @@ public class DenHomeModule: Module {
       ]
     }.runOnQueue(.main)
 
-    // ---------------- Hue Bridge ----------------
-
-    /// One request to the bridge on your Wi-Fi. status 0 = no answer, and text says why.
-    AsyncFunction("hueSend") { (host: String, bridgeId: String, method: String, path: String, key: String, body: String, promise: Promise) in
-      HueLink(bridgeId: bridgeId).send(host: host, method: method, path: path, key: key, body: body) { status, text in
-        let answer: [String: Any] = ["status": status, "text": text]
-        promise.resolve(answer)
-      }
-    }
-
-    Function("secretRead") { (name: String) -> String in
-      return Secret.read(name)
-    }
-
-    Function("secretWrite") { (name: String, text: String) -> Void in
-      Secret.write(name, text)
-    }
-
     // ---------------- The layout, shared through iCloud ----------------
 
     Function("cloudRead") { () -> String in
@@ -121,16 +108,37 @@ public class DenHomeModule: Module {
       NSUbiquitousKeyValueStore.default.synchronize()
     }
 
+    /// What the iPad (or the iPhone) is charging on its automation. Each device only writes its own.
+    Function("chargeRead") { (pad: Bool) -> String in
+      return NSUbiquitousKeyValueStore.default.string(forKey: pad ? "den.charging.pad" : "den.charging.phone") ?? ""
+    }
+
+    Function("chargeWrite") { (pad: Bool, text: String) -> Void in
+      NSUbiquitousKeyValueStore.default.set(text, forKey: pad ? "den.charging.pad" : "den.charging.phone")
+      NSUbiquitousKeyValueStore.default.synchronize()
+    }
+
     /// True when you're signed in to iCloud.
     Function("cloudOn") { () -> Bool in
       return FileManager.default.ubiquityIdentityToken != nil
     }
 
-    // ---------------- Widget ----------------
+    // ---------------- Widgets and the Lock Screen ----------------
 
     Function("setWidget") { (json: String) -> Void in
       self.store.set(json, forKey: "den.widget")
-      WidgetCenter.shared.reloadAllTimelines()
+      WidgetCenter.shared.reloadTimelines(ofKind: "com.brianmangaru.den.widget")
+    }
+
+    Function("setLights") { (json: String) -> Void in
+      self.store.set(json, forKey: "den.lights")
+      WidgetCenter.shared.reloadTimelines(ofKind: "com.brianmangaru.den.lights")
+    }
+
+    /// Makes the charging cards on the Lock Screen match this list. Empty = none.
+    Function("showCards") { (json: String) -> Void in
+      guard #available(iOS 16.2, *) else { return }
+      DispatchQueue.main.async { ChargeCards.shared.show(json) }
     }
 
     /// Where the Control Center button asked to go ("charge"), once.

@@ -2,19 +2,21 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import Native, { type Battery } from '../modules/den-home';
+import { chargeCards } from './cards';
 import { chargeFromTimer, minutesFor, offTime, settleCharges, settleSleep, timerName } from './charging';
 import { hsOfKelvin, lookOf, mired, type WhiteNote } from './color';
 import * as haptic from './haptics';
 import { type Keyed, matchKeys } from './keys';
-import { emptyLayout, healLayout, readLayout, seedLayout, type TileView, waitsForCloud, withNewDevices } from './layout';
+import { emptyLayout, healLayout, readLayout, seedLayout, type TileView, viewSection, waitsForCloud, withNewDevices } from './layout';
 import { addPoint, learn, NO_RATES, reachAt } from './learn';
 import type { Charge, Charger, Layout, Local, Look, Snapshot } from './types';
-import { widgetData } from './widget';
+import { otherCharges, overSince, readShared, type SharedCharge, takenOver, worthSending, writeShared } from './shared';
+import { lightsData, widgetData } from './widget';
 
 const LAYOUT_KEY = 'den.layout.v1';
 const LOCAL_KEY = 'den.local.v1';
 const EMPTY: Snapshot = { status: Native ? 'loading' : 'missing', homeName: '', hub: 'none', devices: [], timers: [] };
-const NO_LOCAL: Local = { ids: {}, charges: [], sleep: null, lastPlug: null, since: 0, rates: {}, track: null, hueMap: {} };
+const NO_LOCAL: Local = { ids: {}, charges: [], sleep: null, lastPlug: null, since: 0, rates: {}, track: null, over: 0 };
 
 type Patch = { on?: boolean; brightness?: number; hue?: number; sat?: number; white?: number | null };
 type Pending = Record<string, Patch & { until: number }>;
@@ -48,6 +50,8 @@ type Ctx = {
   /** The pull-down one: syncs the layout, and finishes when every light and outlet has answered. */
   pull: () => Promise<void>;
   toggle: (v: TileView) => void;
+  /** One light in a folder, on or off. */
+  switchOne: (d: Keyed) => void;
   /** `final` = the finger lifted. */
   dim: (devices: Keyed[], level: number, final: boolean) => void;
   /** Colors, whites and brightness for several lights at once. `final` = the finger lifted. */
@@ -95,6 +99,8 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
   const [now, setNow] = useState(Date.now());
   const [notice, setNotice] = useState<Notice>(null);
   const [sync, setSync] = useState<Sync>({ state: 'idle', at: 0 });
+  /** What your other device is charging, as iCloud has it. */
+  const [sharedText, setSharedText] = useState('');
   const [starting, setStarting] = useState<string | null>(null);
   const [timing, setTiming] = useState<string | null>(null);
   /** Lights that Den set to a white, by Apple's id. */
@@ -149,6 +155,11 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
     return 'done';
   }, [takeCloud, waiting, setLayout]);
 
+  const pad = useRef<boolean | null>(null);
+  const readOther = useCallback(() => {
+    if (pad.current != null) setSharedText(Native?.chargeRead(!pad.current) ?? '');
+  }, []);
+
   const say = useCallback((text: string, note = false, undo?: () => void) => {
     if (!note) haptic.warn();
     setNotice({ id: Date.now(), text, undo });
@@ -164,7 +175,7 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let gone = false;
-    const subs = [Native?.addListener('onHome', (s) => setSnap(s)), Native?.addListener('onLayout', (e) => takeCloud(e.text))];
+    const subs = [Native?.addListener('onHome', (s) => setSnap(s)), Native?.addListener('onLayout', (e) => (takeCloud(e.text), readOther()))];
     (async () => {
       const [rawLayout, rawLocal] = await Promise.all([AsyncStorage.getItem(LAYOUT_KEY), AsyncStorage.getItem(LOCAL_KEY)]).catch(() => [null, null]);
       if (gone) return;
@@ -187,12 +198,19 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
       gone = true;
       subs.forEach((s) => s?.remove());
     };
-  }, [takeCloud, syncLayout, setLocal]);
+  }, [takeCloud, readOther, syncLayout, setLocal]);
 
   const readBattery = useCallback(() => {
-    Native?.battery().then(setBattery).catch(() => {});
-  }, []);
-  const pull = useCallback(async () => {
+    Native?.battery()
+      .then((b) => {
+        pad.current = b.pad;
+        setBattery(b);
+        readOther();
+      })
+      .catch(() => {});
+  }, [readOther]);
+  const pulling = useRef<Promise<void> | null>(null);
+  const pullNow = useCallback(async () => {
     readBattery();
     setNow(Date.now());
     setSync((s) => ({ ...s, state: 'busy' }));
@@ -200,7 +218,15 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
     await Native?.refresh().catch(() => {});
     // Once more: iCloud may have brought something in the meantime.
     setSync({ state: syncLayout(), at: Date.now() });
-  }, [readBattery, syncLayout]);
+    readOther();
+  }, [readBattery, syncLayout, readOther]);
+  /** One at a time: pulling down while Den is already syncing waits for that one. */
+  const pull = useCallback(() => {
+    pulling.current ??= pullNow().finally(() => {
+      pulling.current = null;
+    });
+    return pulling.current;
+  }, [pullNow]);
   const refresh = useCallback(() => {
     readBattery();
     setNow(Date.now());
@@ -216,14 +242,22 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
       readBattery();
     }, 10_000);
     const sub = AppState.addEventListener('change', (st) => {
-      if (st !== 'active') return;
-      refresh();
+      // Opening Den is the same as pulling down: everything says how it really is.
+      if (st === 'active') pull();
     });
     return () => {
       clearInterval(tick);
       sub.remove();
     };
-  }, [readBattery, refresh]);
+  }, [readBattery, pull]);
+
+  // The very first time, Apple Home has to connect before there's anything to ask.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!loaded || snap.status !== 'ready' || opened.current) return;
+    opened.current = true;
+    pull();
+  }, [loaded, snap.status, pull]);
 
   // ---------------- Devices ----------------
 
@@ -333,6 +367,17 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [power, say, forget, setLocal, dropTimers],
+  );
+
+  const switchOne = useCallback(
+    (d: Keyed) => {
+      if (!d.reachable) return say(`${d.name} isn’t responding`);
+      haptic.tick();
+      power([d], !d.on, d.name);
+      // The folder's off timer stays: it's still right for the others.
+      if (d.on && localRef.current.sleep?.light === d.key) setLocal((l) => ({ ...l, sleep: null }));
+    },
+    [power, say, setLocal],
   );
 
   // While you drag, send the level about three times a second, then the final one.
@@ -597,6 +642,11 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!loaded || snap.status !== 'ready') return;
     const l = localRef.current;
+    const others = readShared(sharedText);
+    const over = overSince(others, real, l.over, Date.now());
+    if (over !== l.over) setLocal((x) => ({ ...x, over }));
+    const gone = l.charges.filter((c) => takenOver(c, others, snap.timers, real.get(c.plug)?.id, Date.now()));
+    if (gone.length) return patchCharges((x) => x.filter((c) => !gone.includes(c)));
     const s = settleCharges(l.charges, real, snap.timers, Date.now());
     const z = settleSleep(l.sleep, real, snap.timers, Date.now());
     if (s.charges.length !== l.charges.length || z.run !== l.sleep) setLocal((x) => ({ ...x, charges: s.charges, sleep: z.run }));
@@ -609,7 +659,7 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
       const d = real.get(l.sleep.light);
       if (d) power([d], false, d.name);
     }
-  }, [loaded, snap, real, now, setLocal, forget, power]);
+  }, [loaded, snap, real, now, sharedText, setLocal, patchCharges, forget, power]);
 
   // ---------------- Learning how fast this iPhone or iPad charges ----------------
 
@@ -634,7 +684,7 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
     [local.rates, local.track, now, battery],
   );
 
-  /** This device's charges, plus plug timers your other device started. */
+  /** This device's charges, plus the ones your other device started. */
   const charges = useMemo(() => {
     const mine = local.charges;
     const others: Charge[] = [];
@@ -644,19 +694,85 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
       const where = shown.outlets.find((x) => x.refs.includes(d.key))?.name ?? d.name;
       others.push(chargeFromTimer(t, d.key, where, shown.chargers));
     }
-    return [...mine, ...others];
-  }, [local.charges, snap.timers, matched, now, sleepKey, shown.outlets, shown.chargers]);
+    const theirs = otherCharges(readShared(sharedText), !battery?.pad, real, local.over, now);
+    return [...mine, ...others, ...theirs.filter((c) => ![...mine, ...others].some((x) => x.plug === c.plug))];
+  }, [local.charges, local.over, snap.timers, matched, real, now, sleepKey, shown.outlets, shown.chargers, sharedText, battery?.pad]);
+
+  // Tells your other device about this one's own battery. AirPods and the rest are already in Apple Home, as timers.
+  const lastShared = useRef<SharedCharge[] | null>(null);
+  useEffect(() => {
+    if (!loaded || !battery) return;
+    lastShared.current ??= readShared(Native?.chargeRead(battery.pad) ?? '');
+    const list = local.charges
+      .filter((c) => c.mode === 'auto')
+      .map((c): SharedCharge => {
+        const last = local.track?.plug === c.plug ? local.track.points[local.track.points.length - 1] : undefined;
+        const known = battery.charging && battery.level >= 0;
+        return { plug: c.plug, startedAt: c.startedAt, icon: c.icon, color: c.color, stop: c.stop, level: last?.level ?? (known ? battery.level : null), at: last?.at ?? now, end: known ? reach(c.plug, c.stop) : null };
+      });
+    if (!worthSending(lastShared.current, list)) return;
+    lastShared.current = list;
+    Native?.chargeWrite(battery.pad, writeShared(list));
+  }, [loaded, battery, local.charges, local.track, now, reach]);
 
   // ---------------- Widget ----------------
 
   const lastWidget = useRef('');
   useEffect(() => {
     if (!loaded || !layout) return;
-    const text = JSON.stringify(widgetData(shown.chargers, charges, sleep ? { light: '', startedAt: 0, offAt: sleep.offAt, timer: 'ok' } : null));
+    const text = JSON.stringify(widgetData(shown.chargers, charges.filter((c) => !c.other), sleep ? { light: '', startedAt: 0, offAt: sleep.offAt, timer: 'ok' } : null));
     if (text === lastWidget.current) return;
     lastWidget.current = text;
     Native?.setWidget(text);
   }, [loaded, layout, shown.chargers, charges, sleep]);
+
+  // Lights can change many times a second while you drag, so the widget gets the last one, a moment later.
+  const lights = useMemo(() => (snap.status === 'ready' ? JSON.stringify(lightsData(viewSection(shown, 'lights', byKey))) : ''), [snap.status, shown, byKey]);
+  const lightsRef = useRef(lights);
+  lightsRef.current = lights;
+  const lastLights = useRef('');
+  const sendLights = useCallback(() => {
+    if (!lightsRef.current || lightsRef.current === lastLights.current) return;
+    lastLights.current = lightsRef.current;
+    Native?.setLights(lightsRef.current);
+  }, []);
+  useEffect(() => {
+    const t = setTimeout(sendLights, 800);
+    return () => clearTimeout(t);
+  }, [lights, sendLights]);
+
+  // ---------------- The Lock Screen card, for charges started on this device ----------------
+
+  const cards = useMemo(() => {
+    if (!loaded || snap.status !== 'ready') return '';
+    const room = (plug: string) => {
+      const t = shown.outlets.find((x) => x.refs.includes(plug));
+      return { name: t?.name ?? byKey.get(plug)?.name ?? '', icon: t?.icon ?? ('plug' as const), color: t?.color ?? ('blue' as const) };
+    };
+    return JSON.stringify(
+      chargeCards(local.charges, room, (c) => {
+        if (!battery || battery.level < 0) return null;
+        // The moment it last went up 1%, so the bar keeps moving from there.
+        const last = local.track?.plug === c.plug ? local.track.points[local.track.points.length - 1] : undefined;
+        const end = battery.charging ? reach(c.plug, c.stop) : null;
+        return { name: battery.pad ? 'This iPad' : 'This iPhone', level: last?.level ?? battery.level, at: last?.at ?? c.startedAt, end: end && offTime(end, 0) };
+      }),
+    );
+  }, [loaded, snap.status, local.charges, local.track, battery, reach, shown.outlets, byKey]);
+  const cardsRef = useRef(cards);
+  cardsRef.current = cards;
+  useEffect(() => {
+    if (cards) Native?.showCards(cards);
+  }, [cards]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st !== 'active') return sendLights();
+      // iOS only lets a card start while Den is open, so try again for one that couldn't.
+      if (cardsRef.current) Native?.showCards(cardsRef.current);
+    });
+    return () => sub.remove();
+  }, [sendLights]);
 
   const value: Ctx = {
     ready: loaded,
@@ -677,6 +793,7 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
     sync,
     pull,
     toggle,
+    switchOne,
     dim,
     paintLights,
     allOff,

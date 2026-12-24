@@ -12,8 +12,8 @@ import { Badge, Sym } from '../components/Sym';
 import { Button, Card, PageHeader, SectionLabel } from '../components/ui';
 import { clock, duration, levelNow, minsLeft } from '../charging';
 import { useDen } from '../den';
+import { otherLevel } from '../shared';
 import * as haptic from '../haptics';
-import { useHue } from '../hueLink';
 import { COLORS } from '../icons';
 import { inAllOff, placeTile, type TileView, viewSection } from '../layout';
 import { openMenu } from '../menu';
@@ -22,23 +22,30 @@ import { C } from '../theme';
 import type { Charge, Charger, Section } from '../types';
 
 const GAP = 8;
+// The iPad page, so it can work out what fits.
+const CELL = 10;
+const SPLIT = 16;
+const LABEL = 24 + GAP;
+const ALL_ROW = 60 + GAP;
+/** A whole light card, and the smallest one that still has everything. */
+const CARD = 154;
+const CARD_MIN = 106;
 
 /** Everything on one page: what's charging, outlets, lights. Side by side on a wide iPad. */
 export default function HomeScreen({ go, onStarted, moving, onMoved }: { go: Go; onStarted: (c: Charger, plug: string) => void; /** The tile being moved. */ moving: string | null; onMoved: () => void }) {
   const den = useDen();
   const { snap, layout, byKey } = den;
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const wide = width >= 900;
   const edge = wide ? 36 : 20;
   const page = wide ? width - edge * 2 : Math.min(width - edge * 2, 760);
 
   // Pull down: every light and outlet says how it really is before the spinner goes away.
-  const hue = useHue();
   const [pulling, setPulling] = useState(false);
   const pull = async () => {
     setPulling(true);
-    await Promise.all([den.pull(), Promise.race([hue.reload(), new Promise((r) => setTimeout(r, 4000))])]);
+    await den.pull();
     setPulling(false);
     haptic.tick();
   };
@@ -66,10 +73,10 @@ export default function HomeScreen({ go, onStarted, moving, onMoved }: { go: Go;
     den.edit((l) => placeTile(l, section, held.tile.id, spot));
   };
   const spots = (s: Section) => (held ? { id: held.tile.id, here: s === section, put } : null);
-  const foot = insets.bottom + 24 + (held ? 84 : 0);
+  const foot = (wide ? Math.max(insets.bottom, 12) : insets.bottom + 24) + (held ? 84 : 0);
   const bar = held ? <MoveBar name={held.name} prev={row[at - 1]?.tile.id} next={row[at + 1]?.tile.id} put={put} onDone={onMoved} /> : null;
 
-  const header = <PageHeader title="Home" onSetup={() => go.page({ name: 'setup' })} />;
+  const header = <PageHeader title="Home" right={wide && ready ? <View style={{ justifyContent: 'center' }}>{hint}</View> : null} onSetup={() => go.page({ name: 'setup' })} />;
   if (!ready)
     return (
       <View style={{ flex: 1, paddingTop: insets.top + 8, paddingHorizontal: edge, gap: 16 }}>
@@ -88,26 +95,33 @@ export default function HomeScreen({ go, onStarted, moving, onMoved }: { go: Go;
   if (wide) {
     const left = 400;
     const right = page - left - 28;
+    // Everything fits on the screen: the light cards take the height that's left after the rest.
+    const rows = (n: number) => Math.max(1, Math.ceil(n / 3));
+    const others = LABEL + ALL_ROW + SPLIT + LABEL + rows(outlets.length) * (60 + CELL) - CELL;
+    const space = height - (insets.top + 8) - 44 - 12 - Math.max(insets.bottom, 12) - others;
+    const card = Math.floor((space + CELL) / rows(lights.length)) - CELL;
+    const busy = den.charges.length + (den.sleep ? 1 : 0);
     return (
       <View style={{ flex: 1 }}>
-        <ScrollView refreshControl={refreshing} contentContainerStyle={{ paddingTop: insets.top + 16, paddingBottom: foot, paddingHorizontal: edge, gap: 24 }}>
+        <ScrollView refreshControl={refreshing} contentContainerStyle={{ paddingTop: insets.top + 8, paddingBottom: foot, paddingHorizontal: edge, gap: 12 }}>
           {header}
           <View style={{ flexDirection: 'row', gap: 28, alignItems: 'flex-start' }}>
-            <View style={{ width: left, gap: 20 }}>
+            <View style={{ width: left, gap: SPLIT }}>
               {top}
               <View style={{ gap: GAP }}>
-                <SectionLabel>Charge</SectionLabel>
-                <Card style={{ padding: 20, overflow: 'hidden' }}>
-                  <ChargePanel go={go} onStarted={onStarted} tileColor="#20262F" inline />
+                <View style={st.head}>
+                  <SectionLabel>Charge</SectionLabel>
+                </View>
+                <Card style={{ padding: 16, overflow: 'hidden' }}>
+                  <ChargePanel go={go} onStarted={onStarted} tileColor="#20262F" inline tight={busy > 1} />
                 </Card>
               </View>
             </View>
-            <View style={{ flex: 1, gap: 24 }}>
-              <Tiles section="lights" views={lights} width={right} columns={3} gap={14} cards go={go} spots={spots('lights')} />
-              <Tiles section="outlets" views={outlets} width={right} columns={3} gap={14} go={go} spots={spots('outlets')} />
+            <View style={{ flex: 1, gap: SPLIT }}>
+              <Tiles section="lights" views={lights} width={right} columns={3} gap={CELL} cards={card} go={go} spots={spots('lights')} />
+              <Tiles section="outlets" views={outlets} width={right} columns={3} gap={CELL} go={go} spots={spots('outlets')} />
             </View>
           </View>
-          {hint}
         </ScrollView>
         {bar}
       </View>
@@ -217,7 +231,7 @@ function Running({ go, wide }: { go: Go; wide: boolean }) {
         {charges.map((c, i) => (
           <Animated.View key={c.plug} entering={listEnter} exiting={listExit}>
             {i > 0 ? <View style={st.divider} /> : null}
-            <ChargeRow c={c} onPress={() => openMenu(c.name, [{ label: 'Stop charging', danger: true, run: () => stopCharge(c.plug) }])} />
+            <ChargeRow c={c} tight={wide} onPress={() => openMenu(c.name, [{ label: 'Stop charging', danger: true, run: () => stopCharge(c.plug) }])} />
           </Animated.View>
         ))}
         {sleep ? (
@@ -242,7 +256,7 @@ function Running({ go, wide }: { go: Go; wide: boolean }) {
 }
 
 /** Every charge reads the same way: when it turns off, the battery in the bar, and the time left. "~" = a guess. */
-function ChargeRow({ c, onPress }: { c: Charge; onPress: () => void }) {
+function ChargeRow({ c, tight, onPress }: { c: Charge; /** Less room above and below, on the iPad. */ tight: boolean; onPress: () => void }) {
   const { battery, now, layout, byKey, starting, reach } = useDen();
   const plug = layout.outlets.find((t) => t.refs.includes(c.plug));
   const where = plug?.name ?? byKey.get(c.plug)?.name ?? '';
@@ -250,18 +264,18 @@ function ChargeRow({ c, onPress }: { c: Charge; onPress: () => void }) {
   const busy = starting === c.plug;
   const auto = c.mode === 'auto';
   // Den can only read the battery of the device it's running on.
-  const mine = auto && !!battery?.charging && battery.level >= 0;
-  const about = mine ? reach(c.plug, c.stop) : null;
-  const guess = levelNow(c, now);
+  const mine = auto && !c.other && !!battery?.charging && battery.level >= 0;
+  const about = c.other ? c.other.end : mine ? reach(c.plug, c.stop) : null;
+  const guess = c.other ? otherLevel(c, now) : levelNow(c, now);
   const level = mine ? battery!.level : guess;
   const total = c.offAt != null && c.startedAt ? c.offAt - c.startedAt : 0;
   // No battery to show (a speaker on a set time): the bar fills with the time instead.
   const fill = level ?? (total > 0 ? Math.max(0, Math.min(100, ((now - c.startedAt) / total) * 100)) : null);
   const text = level == null ? '' : `${mine ? '' : '~'}${level}%`;
   const off = c.offAt != null ? `Off at ${clock(c.offAt)}` : about != null ? `Off at ~${clock(about)}` : `Off at ${c.stop}%`;
-  const left = busy ? 'Starting…' : c.offAt != null ? `${duration(minsLeft(c.offAt, now))} left` : about != null ? `About ${duration(minsLeft(about, now))} left` : mine ? 'Learning its speed' : 'Your automation';
+  const left = busy ? 'Starting…' : c.offAt != null ? `${duration(minsLeft(c.offAt, now))} left` : about != null ? (about <= now ? 'Almost done' : `About ${duration(minsLeft(about, now))} left`) : mine ? 'Learning its speed' : 'Your automation';
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`${c.name}, ${off}, ${text}`} onPress={onPress} style={st.row}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${c.name}, ${off}, ${text}`} onPress={onPress} style={[st.row, tight && { paddingVertical: 13 }]}>
       <Badge icon={c.icon} color={c.color} />
       <View style={{ flex: 1, gap: 8 }}>
         <View style={st.between}>
@@ -291,7 +305,7 @@ function ChargeRow({ c, onPress }: { c: Charge; onPress: () => void }) {
   );
 }
 
-function Tiles({ section, views, width, columns, gap, cards = false, go, spots }: { spots: Spots; section: Section; views: TileView[]; width: number; columns: number; gap: number; cards?: boolean; go: Go }) {
+function Tiles({ section, views, width, columns, gap, cards = 0, go, spots }: { spots: Spots; section: Section; views: TileView[]; width: number; columns: number; gap: number; /** The iPad's light cards: how tall they can be. */ cards?: number; go: Go }) {
   const { toggle, allOff } = useDen();
   const w = Math.floor((width - gap * (columns - 1)) / columns);
   const lit = section === 'lights' ? views.filter((v) => v.on) : [];
@@ -328,7 +342,7 @@ function Tiles({ section, views, width, columns, gap, cards = false, go, spots }
           <Animated.View key={v.tile.id} layout={listLayout} entering={listEnter} exiting={listExit} style={{ width: w }}>
             <View pointerEvents={spots ? 'none' : 'auto'} style={{ opacity: !spots || spots.id === v.tile.id ? 1 : spots.here ? 0.75 : 0.3 }}>
               {cards ? (
-                <LightCard v={v} onOpen={() => open(v)} onHold={() => hold(v)} />
+                <LightCard v={v} room={cards} onOpen={() => open(v)} onHold={() => hold(v)} />
               ) : v.adjust ? (
                 <OpenTile v={v} onOpen={() => open(v)} onPower={() => toggle(v)} onHold={() => hold(v)} />
               ) : (
@@ -346,15 +360,17 @@ function Tiles({ section, views, width, columns, gap, cards = false, go, spots }
 
 /** The tile's icon, on the color (or colors) its lights really are. */
 function LightBadge({ v, size }: { v: TileView; size: number }) {
+  // Nothing to show but on: the plain icon. A half-lit folder always gets its dark side.
+  const plain = (COLORS[v.tile.color] ?? COLORS.orange).color;
   if (!v.on || !v.paints.length) return <Badge icon={v.tile.icon} color={v.tile.color} size={size} off={!v.on} />;
   return (
-    <Pie size={size} colors={v.paints}>
+    <Pie size={size} colors={v.paints.map((p) => p ?? plain)}>
       <Sym icon={v.tile.icon} size={Math.round(size * 0.55)} color={C.bg} />
     </Pie>
   );
 }
 
-/** "40%", or "Off at 11:15" while a timer runs. */
+/** "40%", "1 of 2 on", or "Off at 11:15" while a timer runs. */
 function useLine(v: TileView) {
   const { offAt } = useDen();
   const at = offAt(v);
@@ -411,26 +427,32 @@ function OpenTile({ v, onOpen, onPower, onHold }: { v: TileView; onOpen: () => v
 }
 
 /** The iPad's bigger light, with its brightness right there. */
-function LightCard({ v, onOpen, onHold }: { v: TileView; onOpen: () => void; onHold: () => void }) {
+function LightCard({ v, room, onOpen, onHold }: { v: TileView; room: number; onOpen: () => void; onHold: () => void }) {
   const { toggle, dim } = useDen();
   const col = COLORS[v.tile.color] ?? COLORS.orange;
   const line = useLine(v);
   const dims = v.devices.filter((d) => d.brightness != null);
+  // Not enough height for a whole card: the name goes next to the icon.
+  const small = room < CARD;
+  const words = (
+    <>
+      <Text style={{ color: C.text, fontSize: 16, fontWeight: '600' }} numberOfLines={1} adjustsFontSizeToFit={small} minimumFontScale={0.75}>
+        {v.name}
+      </Text>
+      <Text style={[st.sub, v.on && { color: col.color }]} numberOfLines={1}>
+        {line}
+      </Text>
+    </>
+  );
   return (
-    <View style={[st.lightCard, { backgroundColor: v.on ? col.deep : C.card, opacity: v.reachable ? 1 : 0.5 }]}>
-      <Pressable accessibilityRole={v.adjust ? 'button' : 'switch'} accessibilityState={v.adjust ? undefined : { checked: v.on }} accessibilityLabel={`${v.name}, ${line}`} onPress={v.adjust ? onOpen : () => toggle(v)} onLongPress={onHold} delayLongPress={350} style={{ gap: 12 }}>
-        <View style={[st.between, { alignItems: 'flex-start' }]}>
-          <LightBadge v={v} size={48} />
+    <View style={[st.lightCard, { height: small ? Math.max(CARD_MIN, Math.min(124, room)) : CARD, backgroundColor: v.on ? col.deep : C.card, opacity: v.reachable ? 1 : 0.5 }]}>
+      <Pressable accessibilityRole={v.adjust ? 'button' : 'switch'} accessibilityState={v.adjust ? undefined : { checked: v.on }} accessibilityLabel={`${v.name}, ${line}`} onPress={v.adjust ? onOpen : () => toggle(v)} onLongPress={onHold} delayLongPress={350} style={{ gap: 8 }}>
+        <View style={[st.between, { alignItems: small ? 'center' : 'flex-start' }]}>
+          <LightBadge v={v} size={small ? 40 : 48} />
+          {small ? <View style={{ flex: 1 }}>{words}</View> : null}
           {v.adjust ? <PowerButton on={v.on} color={col.color} size={44} label={`${v.name} on or off`} onPress={() => toggle(v)} onHold={onHold} /> : null}
         </View>
-        <View>
-          <Text style={{ color: C.text, fontSize: 16, fontWeight: '600' }} numberOfLines={1}>
-            {v.name}
-          </Text>
-          <Text style={[st.sub, v.on && { color: col.color }]} numberOfLines={1}>
-            {line}
-          </Text>
-        </View>
+        {small ? null : <View>{words}</View>}
       </Pressable>
       {dims.length ? (
         <DragBar label={`${v.name} brightness`} height={28} color={v.on ? col.color : '#3A424E'} value={v.level ?? 50} disabled={!v.reachable} onChange={(n) => dim(dims, n, false)} onDone={(n) => dim(dims, n, true)} />
@@ -467,5 +489,5 @@ const st = StyleSheet.create({
   open: { flex: 1, height: 60, flexDirection: 'row', alignItems: 'center', gap: 7, paddingLeft: 9 },
   tile: { height: 60, borderRadius: 18, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12 },
   tileName: { color: C.text, fontSize: 15, fontWeight: '600' },
-  lightCard: { borderRadius: 18, padding: 16, gap: 12 },
+  lightCard: { borderRadius: 18, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 14, justifyContent: 'space-between' },
 });

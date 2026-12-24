@@ -1,11 +1,10 @@
 import { requireOptionalNativeModule } from 'expo';
 import { Platform } from 'react-native';
-import { DEMO, demoBridge } from '../../src/demo';
+import { DEMO } from '../../src/demo';
 import type { Snapshot } from '../../src/types';
 
 type Sub = { remove(): void };
 export type Battery = { level: number; charging: boolean; pad: boolean };
-export type HueAnswer = { status: number; text: string };
 
 /** Den's native side (modules/den-home/ios). */
 type NativeModule = {
@@ -21,13 +20,15 @@ type NativeModule = {
   setOffTimer(name: string, ids: string[], fireAtMs: number): Promise<string>;
   clearOffTimer(ids: string[]): Promise<void>;
   battery(): Promise<Battery>;
-  hueSend(host: string, bridgeId: string, method: string, path: string, key: string, body: string): Promise<HueAnswer>;
-  secretRead(name: string): string;
-  secretWrite(name: string, text: string): void;
   cloudRead(): string;
   cloudWrite(text: string): void;
   cloudOn(): boolean;
+  /** What the iPad (pad) or the iPhone is charging, from iCloud. Each device only writes its own. */
+  chargeRead(pad: boolean): string;
+  chargeWrite(pad: boolean, text: string): void;
   setWidget(json: string): void;
+  setLights(json: string): void;
+  showCards(json: string): void;
   takeOpen(): string;
   askNotify(): Promise<boolean>;
   notify(id: string, title: string, body: string, atMs: number): void;
@@ -58,13 +59,14 @@ function demoModule(): NativeModule {
     setOffTimer: async (name, deviceIds, fireAt) => (await wait(300), (snap = { ...snap, timers: [...snap.timers.filter((t) => !t.deviceIds.some((d) => deviceIds.includes(d))), { name, deviceIds, fireAt, enabled: true, firedAt: null }] }), tell(snap), ''),
     clearOffTimer: async (ids) => ((snap = { ...snap, timers: snap.timers.filter((t) => !t.deviceIds.some((d) => ids.includes(d))) }), tell(snap)),
     battery: async () => ({ level: 62, charging: true, pad: false }),
-    hueSend: async (_host, _id, method, path, _key, body) => (await wait(150), demoBridge(method, path, body)),
-    secretRead: () => '',
-    secretWrite: () => {},
     cloudRead: () => '',
     cloudWrite: () => {},
     cloudOn: () => true,
+    chargeRead: (pad) => (globalThis as any).demoShared?.(pad) ?? '',
+    chargeWrite: () => {},
     setWidget: () => {},
+    setLights: () => {},
+    showCards: () => {},
     takeOpen: () => '',
     askNotify: async () => true,
     notify: () => {},

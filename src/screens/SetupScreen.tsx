@@ -9,7 +9,6 @@ import { Group, Row } from '../components/SettingsList';
 import { Badge } from '../components/Sym';
 import { useDen } from '../den';
 import * as haptic from '../haptics';
-import { useHue } from '../hueLink';
 import { chargePlugs, patchTile, viewSection } from '../layout';
 import { openMenu } from '../menu';
 import { C } from '../theme';
@@ -19,7 +18,6 @@ const hour = (h: number) => `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`;
 
 export default function SetupScreen({ go }: { go: Go }) {
   const { snap, layout, byKey, edit } = useDen();
-  const hue = useHue();
   const sleep = layout.sleep;
   const patchSleep = (p: Partial<typeof sleep>) => {
     haptic.tap();
@@ -63,7 +61,6 @@ export default function SetupScreen({ go }: { go: Go }) {
       <Group label="CONNECTIONS">
         <Row icon="home-outline" color={C.orange} bg={C.orangeDeep} title="Apple Home" value={snap.status === 'ready' ? snap.homeName : 'Not connected'} />
         <Row icon="tv-outline" color={C.green} bg={C.greenDeep} title="Home hub" sub="Runs the off timers" value={snap.hub === 'connected' ? 'Connected' : snap.hub === 'disconnected' ? 'Not connected' : 'None'} />
-        <Row icon="color-palette-outline" color={C.purple} bg={C.purpleDeep} title="Hue Bridge" sub="Runs Play, even with Den closed" value={!hue.linked ? 'Connect' : hue.problem ? 'No answer' : 'Connected'} onPress={() => go.page({ name: 'hue' })} />
         <Row icon="cloud-outline" color={C.blue} bg={C.blueDeep} title="Shared layout" sub="The same on your iPhone and iPad" value={cloud ? 'iCloud' : 'iCloud is off'} />
       </Group>
 

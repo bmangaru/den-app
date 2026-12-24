@@ -8,6 +8,17 @@ private let prefix = "Den "
 /// Small holders, so callbacks can add to them safely.
 private final class Failures { var ids = Set<String>() }
 private final class Once { var ran = false }
+private final class Seen {
+  var up: [String] = []
+  var on = false
+  var refused = false
+}
+
+/// "Handler does not support background access": Apple Home only talks to the app in front.
+private func isRefusal(_ error: Error) -> Bool {
+  let e = error as NSError
+  return e.domain == HMErrorDomain && e.code == 80
+}
 
 /// What Den reads from each light or outlet.
 private let readTypes = [HMCharacteristicTypePowerState, HMCharacteristicTypeBrightness, HMCharacteristicTypeHue, HMCharacteristicTypeSaturation, HMCharacteristicTypeColorTemperature]
@@ -25,6 +36,9 @@ private final class KeepAlive {
 
 /// Talks to Apple Home. Everything here runs on the main queue, where HomeKit also calls back.
 final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessoryDelegate {
+  /// One for the whole app: the screens and the Lights widget's buttons share it.
+  static let shared = HomeBox()
+
   var onChange: (([String: Any]) -> Void)?
 
   private var manager: HMHomeManager?
@@ -35,6 +49,10 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
   private var emitQueued = false
   /// Names of timers being saved right now, so the clean-up leaves them alone.
   private var saving = Set<String>()
+  /// Apple Home refused the last change because Den was in the background.
+  private var refused = false
+  /// Waiting for Apple Home to load.
+  private var waiting: [() -> Void] = []
 
   // MARK: Connecting
 
@@ -56,6 +74,9 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
   func homeManagerDidUpdateHomes(_ manager: HMHomeManager) {
     loaded = true
     current?.delegate = self
+    let ready = waiting
+    waiting = []
+    ready.forEach { $0() }
     sweep()
     refresh()
   }
@@ -118,11 +139,6 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
     return names.first { !$0.isEmpty && !factory.contains($0) } ?? (siblings > 1 ? service.name : accessory.name)
   }
 
-  /// The names the maker (or the Hue app) gave it: every "Name" Apple Home has read from its services.
-  private func factoryNames(_ accessory: HMAccessory) -> [String] {
-    return accessory.services.compactMap { characteristic($0, HMCharacteristicTypeName)?.value as? String }
-  }
-
   func refresh() { refresh {} }
 
   /// Asks everything again. `done` runs once they've all answered, or after 5 seconds.
@@ -142,7 +158,11 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
         c.readValue { [weak self] error in
           if let self = self {
             if type == HMCharacteristicTypePowerState {
-              if error == nil { self.silent.remove(id) } else { self.silent.insert(id) }
+              if let error = error {
+                if !isRefusal(error) { self.silent.insert(id) }
+              } else {
+                self.silent.remove(id)
+              }
             }
             self.emit()
           }
@@ -209,10 +229,6 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
         row["tempMin"] = t.metadata?.minimumValue?.doubleValue ?? 153
         row["tempMax"] = t.metadata?.maximumValue?.doubleValue ?? 500
       }
-      row["maker"] = s.accessory?.manufacturer ?? ""
-      var names = [s.name]
-      if let accessory = s.accessory { names += [accessory.name] + factoryNames(accessory) }
-      row["names"] = names
       return row
     }
     let timers: [[String: Any]] = denTimers().map { t in
@@ -253,9 +269,10 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
       }
       wait.enter()
       c.writeValue(change.value) { [weak self] error in
-        if error != nil {
+        if let error = error {
           failed.ids.insert(change.id)
-          self?.silent.insert(s.uniqueIdentifier)
+          // Refused because Den is in the background: the light itself is fine.
+          if isRefusal(error) { self?.refused = true } else { self?.silent.insert(s.uniqueIdentifier) }
         } else {
           self?.silent.remove(s.uniqueIdentifier)
         }
@@ -327,6 +344,67 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
         }
       }
     }
+  }
+
+  // MARK: The Lights widget's buttons
+
+  /// On if they're all off, else off. The widget can be out of date, so it asks the lights first.
+  /// Answers "on" or "off" (what they are now), "blocked" (Apple Home won't work in the background),
+  /// or "failed" (they didn't answer).
+  func flip(_ ids: [String], offOnly: Bool, done: @escaping (String) -> Void) {
+    let once = Once()
+    let finish: (String) -> Void = { answer in
+      if once.ran { return }
+      once.ran = true
+      done(answer)
+    }
+    start()
+    let go: () -> Void = { [weak self] in
+      guard let self = self else { return finish("failed") }
+      self.look(at: ids) { up, anyOn, blocked in
+        if up.isEmpty { return finish(blocked ? "blocked" : "failed") }
+        if offOnly && !anyOn { return finish("off") }
+        let on = !offOnly && !anyOn
+        self.setPower(up, on: on) { failed in
+          if failed.count < up.count { return finish(on ? "on" : "off") }
+          finish(self.refused ? "blocked" : "failed")
+        }
+      }
+    }
+    if loaded { return go() }
+    waiting.append(go)
+    // It never loaded: that's how a refusal looks too, so try again with Den open.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+      if self?.loaded != true { finish("blocked") }
+    }
+  }
+
+  /// Which of these answer, whether any is on, and whether Apple Home refused. Takes 3 seconds at most.
+  private func look(at ids: [String], done: @escaping ([String], Bool, Bool) -> Void) {
+    refused = false
+    let wait = DispatchGroup()
+    let seen = Seen()
+    for id in ids {
+      guard let s = service(id), let power = characteristic(s, HMCharacteristicTypePowerState) else { continue }
+      wait.enter()
+      power.readValue { error in
+        if let error = error {
+          if isRefusal(error) { seen.refused = true }
+        } else {
+          seen.up.append(id)
+          if (power.value as? NSNumber)?.boolValue == true { seen.on = true }
+        }
+        wait.leave()
+      }
+    }
+    let once = Once()
+    let finish: () -> Void = {
+      if once.ran { return }
+      once.ran = true
+      done(seen.up, seen.on, seen.refused)
+    }
+    wait.notify(queue: .main, execute: finish)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: finish)
   }
 
   // MARK: Off timers (saved in Apple Home, run by your Apple TV)

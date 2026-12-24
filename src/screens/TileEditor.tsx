@@ -16,7 +16,7 @@ import type { Section, Tile } from '../types';
 export default function TileEditor({ id, section, go }: { id: string | null; section: Section; go: Go }) {
   const { layout, byKey, edit, say } = useDen();
   const [draft, setDraft] = useState<Tile>(
-    () => (id ? findTile(layout, id)?.tile : null) ?? { id: `f:${newId()}`, name: '', icon: section === 'lights' ? 'bulb' : 'plug', color: section === 'lights' ? 'orange' : 'blue', refs: [], folder: true, hidden: false, charger: false, allOff: null, scenes: [], speed: 5 },
+    () => (id ? findTile(layout, id)?.tile : null) ?? { id: `f:${newId()}`, name: '', icon: section === 'lights' ? 'bulb' : 'plug', color: section === 'lights' ? 'orange' : 'blue', refs: [], folder: true, hidden: false, charger: false, allOff: null, scenes: [] },
   );
   const [place, setPlace] = useState<Section>(section);
   const patch = (p: Partial<Tile>) => setDraft((d) => ({ ...d, ...p }));

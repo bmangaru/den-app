@@ -12,7 +12,7 @@ export const DEFAULT_CHARGERS: Charger[] = [
 ];
 
 export function emptyLayout(): Layout {
-  return { v: 1, savedAt: 0, looks: 1, pace: 1, outlets: [], lights: [], chargers: DEFAULT_CHARGERS, sleep: { light: null, plug: null, afterHour: 20, mins: 30 } };
+  return { v: 1, savedAt: 0, looks: 1, outlets: [], lights: [], chargers: DEFAULT_CHARGERS, sleep: { light: null, plug: null, afterHour: 20, mins: 30 } };
 }
 
 /** Where a device goes the first time Den sees it. */
@@ -55,7 +55,7 @@ export function singleTile(d: Keyed, section: Section): Tile {
   // "Downstairs Charger" → "Downstairs": the page already says it's for charging.
   if (isCharger(d)) name = d.name.replace(/\s*charger$/i, '').trim() || null;
   if (/gradient/i.test(d.name)) name = 'TV Gradient';
-  return { id: `d:${d.key}`, name, icon: guessIcon(`${d.room} ${d.name}`, section), color: colorFor(section), refs: [d.key], folder: false, hidden: false, charger: section === 'outlets' && isCharger(d), allOff: null, scenes: [], speed: 5, ...(section === 'outlets' && isCharger(d) ? roomLook(d.name) : null) };
+  return { id: `d:${d.key}`, name, icon: guessIcon(`${d.room} ${d.name}`, section), color: colorFor(section), refs: [d.key], folder: false, hidden: false, charger: section === 'outlets' && isCharger(d), allOff: null, scenes: [], ...(section === 'outlets' && isCharger(d) ? roomLook(d.name) : null) };
 }
 
 /** The layout on a brand-new install: rooms with several bulbs become folders. */
@@ -79,7 +79,6 @@ export function seedLayout(devices: Keyed[]): Layout {
       charger: false,
       allOff: null,
       scenes: [],
-      speed: 5,
     });
   }
   for (const d of devices) {
@@ -122,9 +121,12 @@ export type TileView = {
   sub: string;
   /** It can dim or change color, so tapping it opens it and a power button switches it. */
   adjust: boolean;
-  /** What its lights look like now, one color each, while it's on. */
-  paints: string[];
+  /** While it's on: what each of its lights shows. null = just on, with no color of its own. Empty when none has a color. */
+  paints: (string | null)[];
 };
+
+/** A light that's off, in the icon of a folder that's partly on. */
+export const DARK = '#454E5C';
 
 /** Something you can change besides on and off. */
 export const canAdjust = (d: Keyed) => d.brightness != null || d.hue != null || d.temp != null;
@@ -139,8 +141,11 @@ export function viewTile(tile: Tile, section: Section, byKey: Map<string, Keyed>
   const on = lit.length > 0;
   let sub = 'Off';
   if (!up.length) sub = 'No response';
+  // One side of the room is on: say so, instead of a brightness that sounds like all of it.
+  else if (on && lit.length < devices.length) sub = `${lit.length} of ${devices.length} on`;
   else if (on) sub = level != null ? `${level}%` : 'On';
-  const paints = lit.map((d) => paint(d.white != null ? { k: d.white } : lookOf(d))).filter((p): p is string => !!p);
+  const shows = on ? devices.map((d) => (!d.reachable || !d.on ? DARK : paint(d.white != null ? { k: d.white } : lookOf(d)))) : [];
+  const paints = shows.every((p) => !p) ? [] : shows;
   return { tile, section, name: tile.name ?? devices[0].name, devices, reachable: up.length > 0, on, level, sub, adjust: up.some(canAdjust), paints };
 }
 
@@ -230,7 +235,6 @@ export function readLayout(raw: unknown): Layout | null {
     charger: !!t?.charger,
     allOff: typeof t?.allOff === 'boolean' ? t.allOff : null,
     scenes: Array.isArray(t?.scenes) ? t.scenes.filter((x: any): x is Scene => !!x && typeof x.id === 'string' && !!x.lights && typeof x.lights === 'object') : [],
-    speed: Math.max(1, Math.min(10, l.pace ? Math.round(Number(t?.speed) || 5) : 5)),
   });
   // Once: charging plugs that still have the plain plug icon get their room's look.
   const dress = (t: Tile): Tile => (t.charger && t.icon === 'plug' && t.color === 'blue' ? { ...t, ...roomLook(t.name ?? t.refs[0] ?? '') } : t);
@@ -240,7 +244,6 @@ export function readLayout(raw: unknown): Layout | null {
     v: 1,
     savedAt: Number(l.savedAt) || 0,
     looks: Number(l.looks) || 1,
-    pace: Number(l.pace) || 1,
     outlets: l.looks ? outlets : outlets.map(dress),
     lights: l.lights.map(tile),
     chargers: Array.isArray(l.chargers) && l.chargers.length ? l.chargers.map((c) => ({ ...DEFAULT_CHARGERS[1], ...c })) : base.chargers,

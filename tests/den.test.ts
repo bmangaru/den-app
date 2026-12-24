@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { DEMO } from '../src/demo.ts';
 import { matchKeys } from '../src/keys.ts';
-import { canAdjust, chargePlugs, DEFAULT_CHARGERS, deleteFolder, healLayout, inAllOff, patchTile, placeTile, readLayout, saveFolder, seedLayout, viewSection, viewTile, waitsForCloud, withNewDevices } from '../src/layout.ts';
+import { canAdjust, chargePlugs, DARK, DEFAULT_CHARGERS, deleteFolder, healLayout, inAllOff, patchTile, placeTile, readLayout, saveFolder, seedLayout, viewSection, viewTile, waitsForCloud, withNewDevices } from '../src/layout.ts';
 import { press, startTyping } from '../src/numpad.ts';
 import { chargeFromTimer, duration, levelNow, minutesFor, offTime, settleCharges, settleSleep, shouldAskSleep, timerName } from '../src/charging.ts';
-import { fromXY, hsOfKelvin, hueGap, lookOf, matchingHues, mired, paint, sameLook, shuffleHues, toXY, varied, whitesFor } from '../src/color.ts';
-import { fullName, groupFor, hueSpeed, isHue, matchLights, paletteHues, playScene, readHome, refreshLights, sceneRuns } from '../src/hue.ts';
+import { hsOfKelvin, hueGap, lookOf, mired, paint, sameLook, shuffleHues, whitesFor } from '../src/color.ts';
 import { addPoint, learn, NO_RATES, reachAt } from '../src/learn.ts';
-import { demoBridge } from '../src/demo.ts';
-import { widgetData } from '../src/widget.ts';
+import { lightsData, widgetData } from '../src/widget.ts';
+import { chargeCards } from '../src/cards.ts';
+import { otherCharges, otherLevel, overSince, readShared, type SharedCharge, takenOver, worthSending, writeShared } from '../src/shared.ts';
 import { ICONS } from '../src/icons.ts';
 import type { Charge, HomeTimer, Rates, Track } from '../src/types.ts';
 
@@ -240,53 +241,6 @@ test('shuffle always gives a matching set that looks new', () => {
   }
 });
 
-test('colors for the bridge land in the right corners', () => {
-  const red = toXY(0, 100);
-  const green = toXY(120, 100);
-  const blue = toXY(240, 100);
-  assert.ok(red.x > 0.65 && red.y < 0.35);
-  assert.ok(green.y > 0.65);
-  assert.ok(blue.x < 0.2 && blue.y < 0.1);
-});
-
-test('Play: red fades to orange while its opposite fades to blue', () => {
-  assert.deepEqual(paletteHues([0, 180]), [0, 180, 35, 215]);
-  assert.ok(paletteHues([0, 40, 80, 120, 160, 200, 240]).length <= 9);
-  const body = playScene([{ id: 'a', hue: 0, level: 80 }, { id: 'b', hue: 180, level: 40 }], 4);
-  assert.equal(body.speed, 0.625);
-  assert.equal(body.palette.color.length, 4);
-  assert.equal(body.actions[1].target.rid, 'b');
-  // Brian: 0.6 is too slow, 0.7 too fast.
-  assert.equal(hueSpeed(5), 0.64);
-  assert.ok(hueSpeed(1) < 0.6 && hueSpeed(10) > 0.7 && hueSpeed(10) < 0.75);
-  for (let n = 1; n < 10; n++) assert.ok(hueSpeed(n + 1) > hueSpeed(n));
-});
-
-test('the bridge: finds every Hue light, and leaves the others out', () => {
-  const home = readHome(JSON.parse(demoBridge('GET', '/clip/v2/resource', '').text).data);
-  assert.equal(home.lights.length, 7);
-  const m = matchLights(devices, home, {});
-  assert.equal(m['desk/left'], 'light-desk-left');
-  assert.equal(m['shelf/right'], 'light-shelf-right');
-  assert.equal(m['bedroom/light pole'], undefined);
-  assert.equal(new Set(Object.values(m)).size, Object.values(m).length);
-  assert.equal(groupFor(home, ['light-desk-right', 'light-desk-left', 'light-desk-middle'])?.name, 'Desk');
-  assert.equal(groupFor(home, ['light-desk-left', 'light-desk-middle']), undefined);
-  assert.ok(!isHue(byKey.get('bedroom/light pole')!) && isHue(byKey.get('desk/left')!));
-});
-
-test('the bridge: odd names still work, by room, by the name it was made with, or by hand', () => {
-  const home = readHome(JSON.parse(demoBridge('GET', '/clip/v2/resource', '').text).data);
-  const odd = { ...home, lights: home.lights.map((l, i) => ({ ...l, name: `Hue color lamp ${i + 1}` })) };
-  const byRoom = matchLights(devices, odd, {});
-  assert.deepEqual(['desk/left', 'desk/middle', 'desk/right'].map((k) => byRoom[k]).sort(), ['light-desk-left', 'light-desk-middle', 'light-desk-right']);
-  const roomless = { ...odd, lights: odd.lights.map((l) => ({ ...l, room: '' })) };
-  assert.deepEqual(matchLights(devices, roomless, {}), {});
-  const named = devices.map((d) => (d.key === 'desk/left' ? { ...d, names: ['Hue color lamp 2'] } : d));
-  assert.equal(matchLights(named, roomless, {})['desk/left'], odd.lights[1].id);
-  assert.equal(matchLights(devices, roomless, { 'desk/left': odd.lights[4].id })['desk/left'], odd.lights[4].id);
-});
-
 test('charging speed: Brian’s iPhone on Dec 24 (20% at 1:04, 25% at 1:06, 75% at 1:34, off by 1:51)', () => {
   const at = (h: number, m: number) => new Date(2026, 11, 24, h, m).getTime();
   let t: Track = { plug: 'p', startedAt: at(1, 0), base: NO_RATES, points: [] };
@@ -313,17 +267,14 @@ test('charging speed: never in the past, and one odd charge doesn’t take over'
   assert.ok(reachAt(t, base, 85, 60 * MIN)! > 60 * MIN);
 });
 
-test('scenes and speed survive iCloud, and layouts from 1.0.0 still open', () => {
+test('scenes survive iCloud, and layouts from 1.0.0 still open', () => {
   const l = seedLayout(devices);
   const scene = { id: 's', lights: { 'desk/left': { look: { h: 200, s: 100 }, level: 40 } } };
-  const saved = { ...l, lights: l.lights.map((t) => (t.name === 'Desk' ? { ...t, scenes: [scene], speed: 9, allOff: false } : t)) };
+  const saved = { ...l, lights: l.lights.map((t) => (t.name === 'Desk' ? { ...t, scenes: [scene], allOff: false } : t)) };
   assert.deepEqual(readLayout(JSON.parse(JSON.stringify(saved))), saved);
-  // Speeds from before the slow slider start over in the middle.
-  assert.equal(readLayout({ ...copy(saved), pace: undefined })!.lights.find((t) => t.name === 'Desk')!.speed, 5);
-  const old = { ...l, lights: l.lights.map(({ scenes, speed, allOff, ...t }) => t) };
+  const old = { ...l, lights: l.lights.map(({ scenes, allOff, ...t }) => t) };
   const read = readLayout(JSON.parse(JSON.stringify(old)))!;
   assert.deepEqual(read.lights[0].scenes, []);
-  assert.equal(read.lights[0].speed, 5);
   assert.equal(read.lights[0].allOff, null);
 });
 
@@ -343,11 +294,11 @@ test('an older Den keeps settings it has never heard of', () => {
 test('scenes that 1.0.0 dropped are put back, and what it changed stays changed', () => {
   const scene = { id: 's', lights: { 'desk/left': { look: { h: 200, s: 100 }, level: 40 } } };
   const base = seedLayout(devices);
-  const mine = { ...base, savedAt: 5e12, lights: base.lights.map((t) => ({ ...t, scenes: [scene], speed: 9 })) };
-  // What 1.0.0 saves: no scenes, speed, allOff or looks. It renamed one, hid one and deleted one.
+  const mine = { ...base, savedAt: 5e12, lights: base.lights.map((t) => ({ ...t, scenes: [scene] })) };
+  // What 1.0.0 saves: no scenes, allOff or looks. It renamed one, hid one and deleted one.
   const old = copy(mine);
   delete old.looks;
-  old.lights = old.lights.map(({ scenes, speed, allOff, ...t }: any) => t).slice(0, -1);
+  old.lights = old.lights.map(({ scenes, allOff, ...t }: any) => t).slice(0, -1);
   old.lights[0].name = 'Renamed';
   old.lights[1].hidden = true;
   old.savedAt = 6e12;
@@ -357,7 +308,7 @@ test('scenes that 1.0.0 dropped are put back, and what it changed stays changed'
   assert.equal(l.lights.length, mine.lights.length - 1);
   assert.equal(l.lights[0].name, 'Renamed');
   assert.equal(l.lights[1].hidden, true);
-  assert.ok(l.lights.every((t) => t.scenes.length === 1 && t.speed === 9));
+  assert.ok(l.lights.every((t) => t.scenes.length === 1));
   assert.equal(l.savedAt, 6e12);
   // Scenes you deleted yourself stay deleted, and an up-to-date copy needs no repair.
   const gone = copy({ ...mine, lights: mine.lights.map((t) => ({ ...t, scenes: [] })) });
@@ -430,40 +381,121 @@ test('number pad', () => {
   assert.equal(go(null, '91'), 91);
 });
 
-test('Brian’s real bridge: finds Shelf and Roof Left V2 without a maker, and leaves out WiZ and the dead bulb', () => {
-  const l = (id: string, name: string) => ({ id, name, room: 'Basement', color: true, playing: false, hs: null });
-  const home = { groups: [], scenes: [], lights: [l('1', 'Shelf Right'), l('2', 'Desk Right'), l('3', 'Shelf Left'), l('4', 'DEFECTIVE (Roof Left)'), l('5', 'Roof Left V2'), l('6', 'Roof Right'), l('7', 'Desk Middle'), l('8', 'Desk Left')] };
-  const d = (room: string, name: string, maker: string) => ({ ...byKey.get('desk/left')!, room, name, maker, names: [name], id: name, key: `${room}/${name}`.toLowerCase() });
-  const hue = 'Signify Netherlands B.V.';
-  const mine = [d('Roof', 'Roof Right', hue), d('Desk', 'Desk Right', hue), d('Desk', 'Desk Middle', hue), d('Desk', 'Desk Left', hue), d('Shelf', 'Shelf Right', ''), d('Shelf', 'Left', ''), d('LIFX Bulbs', 'Roof Left V2', ''), d('LIFX Bulbs', 'Left', 'LIFX'), d('Bedroom', 'Light Pole', 'Govee'), d('Downstairs TV', 'Philips Gradient Bars', hue)];
-  assert.deepEqual(matchLights(mine, home, {}), { 'roof/roof right': '6', 'desk/desk right': '2', 'desk/desk middle': '7', 'desk/desk left': '8', 'shelf/shelf right': '1', 'shelf/left': '3', 'lifx bulbs/roof left v2': '5' });
-  assert.deepEqual(mine.map(fullName).slice(0, 6), ['Roof Right', 'Desk Right', 'Desk Middle', 'Desk Left', 'Shelf Right', 'Shelf Left']);
-  assert.equal(fullName(mine[9]), 'Downstairs TV Philips Gradient Bars');
+// ---------------- Folders that are partly on ----------------
+
+const lit = (on: string[], dead: string[] = []) => new Map([...byKey].map(([k, d]) => [k, { ...d, on: on.includes(k), reachable: !dead.includes(k) }]));
+const roof = seedLayout(devices).lights.find((t) => t.name === 'Roof')!;
+
+test('a folder that is partly on says so, and its icon has a dark side', () => {
+  const one = viewTile(roof, 'lights', lit(['roof/right']))!;
+  assert.equal(one.sub, '1 of 2 on');
+  assert.deepEqual(one.paints.map((p) => p === DARK), [true, false]);
+  const both = viewTile(roof, 'lights', lit(['roof/left', 'roof/right']))!;
+  assert.equal(both.sub, '40%');
+  assert.ok(!both.paints.includes(DARK));
+  // A dead bulb isn't on either.
+  assert.equal(viewTile(roof, 'lights', lit(['roof/left', 'roof/right'], ['roof/left']))!.sub, '1 of 2 on');
+  const none = viewTile(roof, 'lights', lit([]))!;
+  assert.deepEqual([none.sub, none.paints], ['Off', []]);
 });
 
-test('Play never starts with one color for every light', () => {
-  assert.ok(!varied([160, 160, 160]) && !varied([350, 20]) && varied([0, 180]) && varied([350, 60, 350]));
-  for (const n of [2, 3, 4, 5]) {
-    const set = matchingHues(n, 160);
-    assert.equal(set[0], 160);
-    assert.equal(new Set(set).size, n);
-    assert.ok(varied(set));
-  }
-  assert.deepEqual(matchingHues(2, 200), [200, 20]);
+test('Lights widget: the first five smart lights on Home, no plain switches', () => {
+  const l = seedLayout(devices);
+  const views = viewSection(l, 'lights', lit(['roof/right', 'outlets/x-max lights']));
+  const w = lightsData(views);
+  assert.ok(views.some((v) => v.name === 'X-max Lights') && w.tiles.length <= 5);
+  assert.ok(!w.tiles.some((t) => /X-max|Outside|TV Lights/.test(t.name)));
+  // Same order as Home.
+  assert.deepEqual(w.tiles.map((t) => t.id), views.filter((v) => w.tiles.some((t) => t.id === v.tile.id)).map((v) => v.tile.id));
+  const r = w.tiles.find((t) => t.name === 'Roof')!;
+  assert.deepEqual(r.lit, [false, true]);
+  assert.equal(r.ids.length, 2);
+  assert.ok(r.paints.every((p) => /^#[0-9a-f]{6}$/i.test(p)));
+  // All off leaves the switches with their own schedule alone.
+  assert.ok(!w.all.includes(byKey.get('outlets/x-max lights')!.id) && w.all.includes(r.ids[0]));
+  // Hidden on Home = gone from the widget.
+  assert.ok(!lightsData(viewSection(patchTile(l, r.id, { hidden: true }), 'lights', byKey)).tiles.some((t) => t.id === r.id));
 });
 
-test('the bridge says what is really playing, and in which color', () => {
-  for (const h of [0, 35, 120, 180, 215, 300]) {
-    const { x, y } = toXY(h, 100);
-    const back = fromXY(x, y);
-    assert.ok(hueGap(back.h, h) < 2 && back.s > 98, `${h} → ${back.h}, ${back.s}`);
-  }
-  assert.ok(fromXY(0.3127, 0.329).s < 12);
-  const home = readHome(JSON.parse(demoBridge('GET', '/clip/v2/resource', '').text).data);
-  const raw = (status: string) => [{ id: 'light-desk-left', dynamics: { status }, color: { xy: toXY(120, 100) } }];
-  const one = refreshLights(home, raw('dynamic_palette'), []).lights.find((l) => l.id === 'light-desk-left')!;
-  assert.ok(one.playing && hueGap(one.hs!.h, 120) < 2);
-  assert.ok(!refreshLights(home, raw('none'), []).lights.some((l) => l.playing));
-  assert.ok(refreshLights(home, raw('none'), ['light-desk-left']).lights.some((l) => l.playing));
-  assert.ok(sceneRuns({ status: { active: 'dynamic_palette' } }) && !sceneRuns({ status: { active: 'static' } }) && !sceneRuns(undefined));
+test('Lock Screen card: what it says for each kind of charge', () => {
+  const room = () => ({ name: 'Downstairs', icon: 'sofa' as const, color: 'blue' as const });
+  const [pods, box, bad, me, cold] = chargeCards(
+    [charge(), charge({ mode: 'time', from: null, name: 'JBL speaker', offAt: T0 + 120 * MIN }), charge({ timer: 'failed' }), charge({ mode: 'auto', from: null, offAt: null, startedAt: T0 + 1 }), charge({ mode: 'auto', from: null, offAt: null, startedAt: T0 + 2 })],
+    room,
+    (c) => (c.startedAt === T0 + 1 ? { name: 'This iPhone', level: 62, at: T0 + 5 * MIN, end: T0 + 24 * MIN } : null),
+  );
+  assert.deepEqual([pods.from, pods.stop, pods.startAt, pods.endAt, pods.battery, pods.about, pods.manual], [45, 85, T0, T0 + 40 * MIN, true, false, false]);
+  assert.deepEqual([pods.room, pods.roomSymbol], ['Downstairs', 'sofa']);
+  assert.deepEqual([box.from, box.stop, box.battery], [0, 100, false]);
+  assert.ok(bad.manual);
+  assert.deepEqual([me.name, me.from, me.endAt, me.about], ['This iPhone', 62, T0 + 24 * MIN, true]);
+  assert.deepEqual([cold.endAt, cold.battery], [0, false]);
+  assert.equal(chargeCards([], room, () => null).length, 0);
+});
+
+test('the app and its widget agree on every shared name', () => {
+  const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
+  const block = (text: string, head: string) => {
+    const from = text.indexOf(head);
+    assert.ok(from >= 0, head);
+    return text.slice(from, text.indexOf('\n}', from));
+  };
+  const fields = (text: string) => [...text.matchAll(/^ *var (\w+): ([^\n{]+)$/gm)].map((m) => `${m[1]}: ${m[2].trim()}`);
+  const app = read('modules/den-home/ios/ChargeCards.swift');
+  const widget = read('targets/den-widget/_shared/ChargeCard.swift');
+  const head = 'struct ChargeActivityAttributes';
+  assert.deepEqual(fields(block(app, head)), fields(block(widget, head)));
+  const names = (text: string) => fields(text).map((f) => f.split(':')[0]).sort();
+  const [one] = chargeCards([charge()], () => ({ name: 'x', icon: 'plug', color: 'blue' }), () => null);
+  assert.deepEqual(names(block(app, 'struct ChargeCard:')), Object.keys(one).sort());
+  const w = lightsData(viewSection(seedLayout(devices), 'lights', byKey));
+  const swift = read('targets/den-widget/_shared/LightSwitch.swift');
+  assert.deepEqual(names(block(swift, 'struct LightsData')), [...Object.keys(w), ...Object.keys(w.tiles[0])].sort());
+  const other = read('modules/den-home/ios/WidgetSwitch.swift');
+  for (const word of ['den.switch.ask', 'den.switch.answer', '"token"', '"ids"', '"offOnly"', '"answer"']) assert.ok(swift.includes(word) && other.includes(word), word);
+});
+
+test('your other device’s own battery is shown here, until its plug goes off', () => {
+  const plug = 'outlets/downstairs charger';
+  const pad: SharedCharge = { plug, startedAt: T0, icon: 'phone', color: 'blue', stop: 85, level: 70, at: T0 + 10 * MIN, end: T0 + 34 * MIN };
+  const got = readShared(writeShared([pad]));
+  assert.deepEqual(got, [pad]);
+  for (const junk of ['', 'x', '{}', '{"charges":[{"plug":1}]}', 'null']) assert.deepEqual(readShared(junk), []);
+  const [c] = otherCharges(got, true, withPlug(true), 0, T0 + 10 * MIN);
+  assert.deepEqual([c.name, c.stop, c.offAt, c.other!.end], ['iPad', 85, null, T0 + 34 * MIN]);
+  assert.equal(otherCharges(got, false, withPlug(true), 0, T0 + 10 * MIN)[0].name, 'iPhone');
+  // It goes up by itself, and never past the stop.
+  assert.deepEqual([10, 22, 34, 50].map((m) => otherLevel(c, T0 + m * MIN)), [70, 77, 85, 85]);
+  assert.equal(otherLevel({ ...c, other: { level: 70, at: T0, end: null } }, T0 + 60 * MIN), 70);
+  // Off = over, and it stays over when the plug is used for something else later.
+  assert.equal(otherCharges(got, true, withPlug(false), 0, T0 + 10 * MIN).length, 0);
+  const over = overSince(got, withPlug(false), 0, T0 + 10 * MIN);
+  assert.equal(over, T0);
+  assert.equal(otherCharges(got, true, withPlug(true), over, T0 + 12 * MIN).length, 0);
+  // Not while the plug is still switching off and on, or not answering.
+  assert.equal(overSince(got, withPlug(false), 0, T0 + 5000), 0);
+  assert.equal(overSince(got, withPlug(false, false), 0, T0 + 10 * MIN), 0);
+  assert.equal(otherCharges(got, true, withPlug(false), 0, T0 + 5000).length, 1);
+  // Nobody was looking when it ended: gone half an hour later.
+  assert.equal(otherCharges(got, true, withPlug(true), 0, T0 + 65 * MIN).length, 0);
+});
+
+test('iCloud only hears about changes worth seeing', () => {
+  const a: SharedCharge = { plug: 'p', startedAt: T0, icon: 'phone', color: 'blue', stop: 85, level: 70, at: T0, end: T0 + 24 * MIN };
+  assert.ok(!worthSending([a], [{ ...a, level: 71, at: T0 + MIN, end: a.end! + MIN }]) && !worthSending([], []));
+  assert.ok(worthSending([], [a]) && worthSending([a], []) && worthSending([a], [{ ...a, startedAt: T0 + 1 }]));
+  assert.ok(worthSending([a], [{ ...a, level: 75 }]) && worthSending([a], [{ ...a, end: a.end! + 3 * MIN }]) && worthSending([{ ...a, end: null }], [a]));
+});
+
+test('a charge ends here when your other device uses its plug', () => {
+  const mine = charge({ mode: 'auto', from: null, offAt: null });
+  const other: SharedCharge = { plug: mine.plug, startedAt: T0 + 5 * MIN, icon: 'phone', color: 'blue', stop: 85, level: 20, at: T0, end: null };
+  const at = T0 + 10 * MIN;
+  assert.ok(takenOver(mine, [other], [], plugId, at));
+  assert.ok(!takenOver(mine, [{ ...other, startedAt: T0 - 1 }], [], plugId, at));
+  assert.ok(takenOver(mine, [], [timer({ name: 'Den AirPods Other Downstairs' })], plugId, at));
+  // "Turn off in" on the outlet itself is not a charge.
+  assert.ok(!takenOver(mine, [], [timer({ name: 'Den Light Downstairs' })], plugId, at));
+  assert.ok(!takenOver(mine, [], [timer({ firedAt: T0 })], plugId, at) && !takenOver(mine, [], [timer()], plugId, T0 + 5000));
+  assert.ok(!takenOver(charge(), [other], [timer()], plugId, at));
 });

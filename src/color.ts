@@ -97,40 +97,6 @@ export function shuffleHues(n: number, from: number, rand: () => number = Math.r
   return set.map((o) => turn(Math.round(base + o)));
 }
 
-/** A color the way the Hue Bridge wants it. */
-export function toXY(h: number, s: number): { x: number; y: number } {
-  const [r, g, b] = hsRgb(h, s).map((v) => (v > 0.04045 ? ((v + 0.055) / 1.055) ** 2.4 : v / 12.92));
-  const X = r * 0.664511 + g * 0.154324 + b * 0.162028;
-  const Y = r * 0.283881 + g * 0.668433 + b * 0.047685;
-  const Z = r * 0.000088 + g * 0.07231 + b * 0.986039;
-  const sum = X + Y + Z || 1;
-  return { x: Number((X / sum).toFixed(4)), y: Number((Y / sum).toFixed(4)) };
-}
-
-/** The other way: a bridge color as hue and saturation. */
-export function fromXY(x: number, y: number): { h: number; s: number } {
-  if (!(y > 0)) return { h: 0, s: 0 };
-  const X = x / y;
-  const Z = (1 - x - y) / y;
-  const rgb = [X * 1.656492 - 0.354851 - Z * 0.255038, X * -0.707196 + 1.655397 + Z * 0.036152, X * 0.051713 - 0.121364 + Z * 1.01153].map((v) => Math.max(0, v));
-  const top = Math.max(...rgb) || 1;
-  const [r, g, b] = rgb.map((v) => v / top).map((v) => (v > 0.0031308 ? 1.055 * v ** (1 / 2.4) - 0.055 : v * 12.92));
-  const max = Math.max(r, g, b);
-  const d = max - Math.min(r, g, b);
-  if (d < 1e-6) return { h: 0, s: 0 };
-  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
-  return { h: turn(h * 60), s: (d / max) * 100 };
-}
-
-/** The first light keeps its color, and the rest get ones that go with it. */
-export function matchingHues(n: number, first: number): number[] {
-  const steps = n === 3 ? [0, 150, 210] : Array.from({ length: n }, (_, i) => (i % 2 ? 180 : 0) + Math.floor(i / 2) * 30);
-  return steps.map((o) => turn(Math.round(first + o)));
-}
-
-/** Are these really different colors? Play needs that, or every light looks the same. */
-export const varied = (hues: number[]) => hues.some((a) => hues.some((b) => hueGap(a, b) >= 60));
-
 /** Same look? Lights round what you send them, so allow a little. */
 export function sameLook(a: Look | null, b: Look | null) {
   if (!a || !b) return a === b;

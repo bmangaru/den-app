@@ -6,7 +6,9 @@ import WidgetKit
 struct DenWidgetBundle: WidgetBundle {
   var body: some Widget {
     ChargeWidget()
+    LightsWidget()
     ChargeControl()
+    ChargeActivity()
   }
 }
 
@@ -67,13 +69,6 @@ struct ChargeWidget: Widget {
   }
 }
 
-/// "#5AA9FF" → a color.
-private func color(_ hex: String) -> Color {
-  var value: UInt64 = 0
-  Scanner(string: hex.replacingOccurrences(of: "#", with: "")).scanHexInt64(&value)
-  return Color(red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
-}
-
 private struct Cell: Identifiable {
   let id: String
   let name: String
@@ -89,9 +84,7 @@ struct ChargeWidgetView: View {
   let entry: ChargeEntry
 
   private func time(_ ms: Double) -> String {
-    let f = DateFormatter()
-    f.dateFormat = "h:mm"
-    return "Off at \(f.string(from: Date(timeIntervalSince1970: ms / 1000)))"
+    return "Off at \(clockText(Date(timeIntervalSince1970: ms / 1000)))"
   }
 
   private var cells: [Cell] {
@@ -132,13 +125,7 @@ private struct CellView: View {
 
   var body: some View {
     HStack(spacing: 8) {
-      ZStack {
-        Circle().fill(color(cell.color))
-        Image(systemName: cell.symbol)
-          .font(.system(size: 16, weight: .medium))
-          .foregroundStyle(color("#0E1116"))
-      }
-      .frame(width: 36, height: 36)
+      Badge(symbol: cell.symbol, fill: color(cell.color), size: 36)
       VStack(alignment: .leading, spacing: 1) {
         Text(cell.name)
           .font(.system(size: 14, weight: .semibold))

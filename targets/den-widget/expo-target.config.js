@@ -5,7 +5,7 @@ module.exports = (config) => ({
   displayName: 'Den',
   // The Control Center button needs iOS 18.
   deploymentTarget: '18.0',
-  frameworks: ['SwiftUI', 'WidgetKit', 'AppIntents'],
+  frameworks: ['SwiftUI', 'WidgetKit', 'ActivityKit', 'AppIntents'],
   colors: {
     $accent: '#FF9F2E',
   },

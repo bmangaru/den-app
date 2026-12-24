@@ -20,7 +20,7 @@ import NumberPad from './NumberPad';
 import { SectionLabel } from './ui';
 
 /** "What are you charging?": the sheet on iPhone, and the left side of the iPad page. */
-export default function ChargePanel({ device, go, onStarted, tileColor = C.card, inline = false }: { /** Part of the iPad page, not a sheet. */ inline?: boolean; device?: string; go: Go; onStarted: (c: Charger, plug: string) => void; tileColor?: string }) {
+export default function ChargePanel({ device, go, onStarted, tileColor = C.card, inline = false, tight = false }: { /** Two things are already charging, so save some height. */ tight?: boolean; /** Part of the iPad page, not a sheet. */ inline?: boolean; device?: string; go: Go; onStarted: (c: Charger, plug: string) => void; tileColor?: string }) {
   const { layout, byKey, charges, battery, now, startCharge, starting, edit, say, reach } = useDen();
   const chargers = layout.chargers;
   const plugs = chargePlugs(layout, byKey);
@@ -46,6 +46,10 @@ export default function ChargePanel({ device, go, onStarted, tileColor = C.card,
   const mins = minutesFor(c, start);
   const good = !unset && !past;
   const pad = c.mode === 'level' ? typing : null;
+  const snug = tight || (inline && !!pad && charges.length > 0);
+  // No room for both, so the devices wait until you're done typing.
+  const alone = tight && !!pad;
+  const under = unset ? 'Set your battery first' : past ? `Already at ${c.stop}% or more` : mins == null ? 'Using your automation' : c.mode === 'time' ? `${duration(mins)} from now` : `${duration(mins)} from now, about ${c.stop}%`;
   const me = battery?.pad ? 'This iPad' : 'This iPhone';
 
   const pick = (next: Charger) => {
@@ -93,8 +97,8 @@ export default function ChargePanel({ device, go, onStarted, tileColor = C.card,
   };
 
   return (
-    <View style={{ gap: 20 }}>
-      <View style={st.grid}>
+    <View style={{ gap: inline ? (snug ? 12 : 16) : 20 }}>
+      {alone ? null : <View style={st.grid}>
         {chargers.map((x, i) => {
           const on = x.id === c.id;
           const col = COLORS[x.color] ?? COLORS.blue;
@@ -106,7 +110,7 @@ export default function ChargePanel({ device, go, onStarted, tileColor = C.card,
               onPress={() => pick(x)}
               onLongPress={() => hold(x, i)}
               delayLongPress={350}
-              style={[st.tile, { backgroundColor: on ? col.deep : tileColor, borderColor: on ? col.color : 'transparent' }]}
+              style={[st.tile, snug && { height: 52 }, { backgroundColor: on ? col.deep : tileColor, borderColor: on ? col.color : 'transparent' }]}
             >
               <Badge icon={x.icon} color={x.color} />
               <Text style={st.name} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
@@ -115,18 +119,18 @@ export default function ChargePanel({ device, go, onStarted, tileColor = C.card,
             </Pressable>
           );
         })}
-        <Pressable accessibilityRole="button" onPress={() => go.page({ name: 'charger', id: null })} style={[st.tile, { backgroundColor: tileColor, borderColor: 'transparent' }]}>
+        <Pressable accessibilityRole="button" onPress={() => go.page({ name: 'charger', id: null })} style={[st.tile, snug && { height: 52 }, { backgroundColor: tileColor, borderColor: 'transparent' }]}>
           <View style={st.add}>
             <Ionicons name="add" size={22} color={C.sub} />
           </View>
           <Text style={[st.name, { color: C.sub }]}>Add device</Text>
         </Pressable>
-      </View>
+      </View>}
 
       {c.mode !== 'time' ? (
         <View style={{ gap: 8 }}>
           <View style={st.line}>
-            <Text style={st.ask}>{c.mode === 'auto' ? me : 'Battery now'}</Text>
+            <Text style={st.ask}>{c.mode === 'auto' ? me : alone ? c.name : 'Battery now'}</Text>
             {c.mode === 'auto' ? (
               <Text style={st.percent}>{battery && battery.level >= 0 ? `${battery.level}%` : '–'}</Text>
             ) : (
@@ -156,6 +160,7 @@ export default function ChargePanel({ device, go, onStarted, tileColor = C.card,
             <View style={{ flex: 1 }}>
               <DragBar
                 label="Battery now"
+                height={inline ? 48 : 56}
                 value={c.mode === 'auto' ? Math.max(0, battery?.level ?? 0) : start}
                 min={c.mode === 'level' ? 1 : 0}
                 max={c.mode === 'auto' ? 100 : c.stop - 1}
@@ -173,12 +178,12 @@ export default function ChargePanel({ device, go, onStarted, tileColor = C.card,
             </View>
             <View style={st.nub} />
           </View>
-          {unset && !pad ? <Text style={[st.small, { fontSize: 13, paddingHorizontal: 4 }]}>Check your battery widget, then type it or drag the bar.</Text> : null}
+          {unset && !pad && !tight ? <Text style={[st.small, { fontSize: 13, paddingHorizontal: 4 }]}>Check your battery widget, then type it or drag the bar.</Text> : null}
         </View>
       ) : null}
 
       {pad ? (
-        <Animated.View entering={inline ? listEnter : keypadIn} style={[st.pad, { marginBottom: inline ? -20 : -(Math.max(20, insets.bottom) + 8), paddingBottom: inline ? 12 : Math.max(20, insets.bottom) + 4 }]}>
+        <Animated.View entering={inline ? listEnter : keypadIn} style={[st.pad, inline && { marginHorizontal: -16 }, { marginBottom: inline ? -16 : -(Math.max(20, insets.bottom) + 8), paddingBottom: inline ? (snug ? 4 : 12) : Math.max(20, insets.bottom) + 4 }]}>
           <NumberPad
             hint={unset ? 'Check your battery widget' : past ? `Already at ${c.stop}% or more` : `Off at ${clock(offTime(now, mins!))}, ${duration(mins!)} from now`}
             warn={past}
@@ -193,10 +198,17 @@ export default function ChargePanel({ device, go, onStarted, tileColor = C.card,
         </Animated.View>
       ) : (
         <>
-          <View style={{ alignItems: 'center', gap: 2 }}>
-            <Text style={st.small}>Turns off at</Text>
-            <Text style={st.big}>{!good ? '–:––' : mins == null ? `${c.stop}%` : clock(offTime(now, mins))}</Text>
-            <Text style={[st.small, past && { color: C.orange }]}>{unset ? 'Set your battery first' : past ? `Already at ${c.stop}% or more` : mins == null ? 'Using your automation' : c.mode === 'time' ? `${duration(mins)} from now` : `${duration(mins)} from now, about ${c.stop}%`}</Text>
+          <View style={inline ? st.flat : { alignItems: 'center', gap: 2 }}>
+            {inline ? (
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={st.ask}>Turns off at</Text>
+                <Text style={[st.small, { fontSize: 13 }, past && { color: C.orange }]}>{under}</Text>
+              </View>
+            ) : (
+              <Text style={st.small}>Turns off at</Text>
+            )}
+            <Text style={[st.big, inline && { fontSize: 40, lineHeight: 46 }]}>{!good ? '–:––' : mins == null ? `${c.stop}%` : clock(offTime(now, mins))}</Text>
+            {inline ? null : <Text style={[st.small, past && { color: C.orange }]}>{under}</Text>}
           </View>
 
           <View style={{ gap: 10 }}>
@@ -207,7 +219,7 @@ export default function ChargePanel({ device, go, onStarted, tileColor = C.card,
                 const at = p.tile.refs[0];
                 const running = charges.find((x) => x.plug === at);
                 const about = c.mode === 'auto' ? reach(at, c.stop) : null;
-                const line = starting === at ? 'Starting…' : !p.reachable ? 'No response' : running ? `Replaces ${running.name}` : about != null ? `Off at ~${clock(about)}` : 'Start charging';
+                const line = starting === at ? 'Starting…' : !p.reachable ? 'No response' : running && !running.other && running.chargerId === c.id && c.mode === 'auto' ? 'Charging now' : running ? `Replaces ${running.name}` : about != null ? `Off at ~${clock(about)}` : 'Start charging';
                 const off = !good || !!starting;
                 return (
                   <Pressable
@@ -217,10 +229,10 @@ export default function ChargePanel({ device, go, onStarted, tileColor = C.card,
                     accessibilityLabel={`Charge ${c.name} in ${p.name}. ${line}`}
                     disabled={off}
                     onPress={() => begin(p)}
-                    style={({ pressed }) => [st.room, { backgroundColor: (COLORS[p.tile.color] ?? COLORS.blue).color, opacity: off || !p.reachable ? 0.4 : pressed ? 0.8 : 1 }]}
+                    style={({ pressed }) => [st.room, inline && st.roomFlat, inline && tight && { height: 60 }, { backgroundColor: (COLORS[p.tile.color] ?? COLORS.blue).color, opacity: off || !p.reachable ? 0.4 : pressed ? 0.8 : 1 }]}
                   >
                     <Sym icon={p.tile.icon} size={34} color={C.bg} />
-                    <View>
+                    <View style={{ flexShrink: 1 }}>
                       <Text style={st.roomName} numberOfLines={1}>
                         {p.name}
                       </Text>
@@ -245,6 +257,8 @@ const st = StyleSheet.create({
   name: { flex: 1, color: C.text, fontSize: 14, fontWeight: '600' },
   add: { width: 40, height: 40, borderRadius: 20, backgroundColor: C.line, alignItems: 'center', justifyContent: 'center' },
   room: { flexBasis: '48%', flexGrow: 1, height: 104, borderRadius: 18, paddingVertical: 12, paddingHorizontal: 14, justifyContent: 'space-between', alignItems: 'flex-start' },
+  roomFlat: { height: 68, paddingVertical: 0, flexDirection: 'row', justifyContent: 'flex-start', alignItems: 'center', gap: 10 },
+  flat: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 4 },
   roomName: { color: C.bg, fontSize: 18, fontWeight: '700' },
   roomLine: { color: C.bg, fontSize: 13, fontWeight: '600' },
   pad: { marginHorizontal: -20, paddingHorizontal: 8, backgroundColor: '#171B21', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#2A313B' },

@@ -13,12 +13,10 @@ import Sheet from './src/components/Sheet';
 import SleepPanel from './src/components/SleepPanel';
 import TileMenu from './src/components/TileMenu';
 import { DenProvider, useDen } from './src/den';
-import { HueProvider } from './src/hueLink';
 import { findTile, viewTile } from './src/layout';
 import { listEnter, listExit, MOTION } from './src/motion';
 import ChargerEditor from './src/screens/ChargerEditor';
 import HomeScreen from './src/screens/HomeScreen';
-import HueScreen from './src/screens/HueScreen';
 import SetupScreen from './src/screens/SetupScreen';
 import TileEditor from './src/screens/TileEditor';
 import { C } from './src/theme';
@@ -26,7 +24,7 @@ import type { Charger, Section } from './src/types';
 import UpdateGate from './src/UpdateGate';
 
 /** Full pages that slide in from the right. Add new ones here and in renderPage. */
-export type PageName = { name: 'setup' } | { name: 'hue' } | { name: 'tile'; id: string | null; section: Section } | { name: 'charger'; id: string | null };
+export type PageName = { name: 'setup' } | { name: 'tile'; id: string | null; section: Section } | { name: 'charger'; id: string | null };
 /** Sheets that rise from the bottom. */
 export type SheetName = { name: 'charge'; device?: string } | { name: 'sleep' } | { name: 'light'; tile: string } | { name: 'menu'; tile: string };
 
@@ -84,16 +82,18 @@ function Router() {
     [afterSheet],
   );
 
-  // ---------------- Links: the widget (den://charge?device=…, den://sleep) and Control Center ----------------
+  // ---------------- Links: the widgets (den://charge?device=…, den://sleep, den://light?tile=…) and Control Center ----------------
 
   const follow = useCallback(
     (url: string | null | undefined) => {
       if (!url) return;
       const [where, query = ''] = url.replace(/^den:\/\/\/?/, '').split('?');
       const device = /(?:^|&)device=([^&]*)/.exec(query)?.[1];
+      const light = /(?:^|&)tile=([^&]*)/.exec(query)?.[1];
       setPages([]);
       setMoving(null);
-      if (where.startsWith('sleep')) go.sheet({ name: 'sleep' });
+      if (where.startsWith('light') && light) go.sheet({ name: 'light', tile: decodeURIComponent(light) });
+      else if (where.startsWith('sleep')) go.sheet({ name: 'sleep' });
       else if (where.startsWith('charge')) go.sheet({ name: 'charge', device: device ? decodeURIComponent(device) : undefined });
     },
     [go],
@@ -163,7 +163,7 @@ function Router() {
             </>
           ) : null}
           {shown?.name === 'sleep' ? <SleepPanel onClose={close} /> : null}
-          {view && shown?.name === 'light' ? <ColorPanel key={view.tile.id} view={view} go={go} onClose={close} /> : null}
+          {view && shown?.name === 'light' ? <ColorPanel key={view.tile.id} view={view} onClose={close} /> : null}
           {view && shown?.name === 'menu' ? <TileMenu view={view} go={go} onClose={close} /> : null}
         </SheetBody>
         {/* "Bedroom charger is on, Undo" waits for the sheet to close, so it can't cover the sleep buttons. */}
@@ -219,8 +219,6 @@ function renderPage(page: PageName, go: Go) {
   switch (page.name) {
     case 'setup':
       return <SetupScreen go={go} />;
-    case 'hue':
-      return <HueScreen go={go} />;
     case 'tile':
       return <TileEditor id={page.id} section={page.section} go={go} />;
     case 'charger':
@@ -234,9 +232,7 @@ export default function App() {
       <SafeAreaProvider>
         <UpdateGate>
           <DenProvider>
-            <HueProvider>
-              <Router />
-            </HueProvider>
+            <Router />
           </DenProvider>
         </UpdateGate>
         <StatusBar style="light" />

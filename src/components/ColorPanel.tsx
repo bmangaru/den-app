@@ -1,11 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import type { Go } from '../../App';
 import { lookOf, nearestWhite, paint, sameLook, shuffleHues, turn, WHITES, whitesFor } from '../color';
 import { type LookChange, useDen } from '../den';
 import * as haptic from '../haptics';
-import { useHue } from '../hueLink';
 import { COLORS } from '../icons';
 import type { Keyed } from '../keys';
 import { newId, patchTile, type TileView } from '../layout';
@@ -13,31 +11,18 @@ import { C } from '../theme';
 import type { Look, Scene } from '../types';
 import DragBar from './DragBar';
 import HueBar from './HueBar';
-import Notches from './Notches';
 import Pie from './Pie';
 import PowerButton from './PowerButton';
 import { Button } from './ui';
 
 
-/** A light, or a folder's lights: color, whites, saved scenes, Play and brightness. Only shows what they can do. */
-export default function ColorPanel({ view, go, onClose }: { view: TileView; go: Go; onClose: () => void }) {
-  const { toggle, dim, paintLights, edit } = useDen();
-  const hue = useHue();
+/** A light, or a folder's lights: color, whites, saved scenes and brightness. Pick one light and everything, power too, is about that one. Only shows what they can do. */
+export default function ColorPanel({ view, onClose }: { view: TileView; onClose: () => void }) {
+  const { toggle, switchOne, dim, paintLights, edit } = useDen();
   const [picked, setPicked] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState<number | null>(null);
 
-  const canPlay = hue.canPlay(view);
-  const playing = canPlay && hue.playing(view);
-  /** While it fades, the bridge knows the real color. Apple Home is behind. */
-  const looks = (d: Keyed): Look | null => (playing && hue.colorOf(d.key)) || (d.white != null ? { k: d.white } : lookOf(d));
-  const ask = useRef(() => {});
-  ask.current = () => void hue.peek(view);
-  useEffect(() => {
-    if (!playing) return;
-    const t = setInterval(() => ask.current(), 2000);
-    return () => clearInterval(t);
-  }, [playing]);
+  const looks = (d: Keyed): Look | null => (d.white != null ? { k: d.white } : lookOf(d));
 
   const lights = view.devices.filter((d) => d.brightness != null || d.hue != null || d.temp != null);
   const many = lights.length > 1;
@@ -48,17 +33,13 @@ export default function ColorPanel({ view, go, onClose }: { view: TileView; go: 
   const leadLook = lead ? looks(lead) : null;
   const firstLook = chosen[0] ? looks(chosen[0]) : null;
   const dims = chosen.filter((d) => d.brightness != null);
-  const lit = dims.filter((d) => d.on);
-  const level = dims.length ? Math.round((lit.length ? lit : dims).reduce((n, d) => n + d.brightness!, 0) / (lit.length || dims.length)) : null;
+  const litDims = dims.filter((d) => d.on);
+  const level = dims.length ? Math.round((litDims.length ? litDims : dims).reduce((n, d) => n + d.brightness!, 0) / (litDims.length || dims.length)) : null;
   const accent = (COLORS[view.tile.color] ?? COLORS.orange).color;
 
   const save = (patch: Parameters<typeof patchTile>[2]) => edit((l) => patchTile(l, view.tile.id, patch));
 
-  /** Changes made by hand end the fade. */
-  const set = (changes: LookChange[], final: boolean) => {
-    if (playing) hue.touched(changes.map((c) => c.d.key));
-    paintLights(changes, final);
-  };
+  const set = (changes: LookChange[], final: boolean) => void paintLights(changes, final);
 
   // ---------------- Color ----------------
 
@@ -76,18 +57,13 @@ export default function ColorPanel({ view, go, onClose }: { view: TileView; go: 
     if (final) haptic.tick();
   };
 
-  const shuffle = async () => {
+  const shuffle = () => {
     haptic.thud();
     setPicked(null);
     const all = lights.filter((d) => d.reachable && d.hue != null);
     if (!all.length) return;
     const first = looks(all[0]);
     const hues = shuffleHues(all.length, first && 'h' in first ? first.h : Math.random() * 360);
-    if (playing) {
-      setBusy(true);
-      await hue.play(view, view.tile.speed, hues);
-      return setBusy(false);
-    }
     paintLights(all.map((d, i) => ({ d, look: { h: hues[i], s: 100 }, level: null })), true);
   };
 
@@ -96,31 +72,11 @@ export default function ColorPanel({ view, go, onClose }: { view: TileView; go: 
     set(chosen.filter((d) => whitesFor(d).some((w) => w.k === k)).map((d) => ({ d, look: { k }, level: null })), true);
   };
 
-  // ---------------- Play ----------------
-
-  const togglePlay = async () => {
-    haptic.thud();
-    if (!hue.linked) return go.page({ name: 'hue' });
-    setPicked(null);
-    setBusy(true);
-    if (playing) await hue.pause(view);
-    else await hue.play(view, view.tile.speed);
-    setBusy(false);
-  };
-  const [notch, setNotch] = useState<number | null>(null);
-  const setSpeed = async (v: number) => {
-    setNotch(v);
-    haptic.tick();
-    save({ speed: v });
-    if (playing) await hue.play(view, v);
-    setNotch(null);
-  };
-
   // ---------------- Scenes ----------------
 
   const shows = (s: Scene) => lights.every((d) => !s.lights[d.key] || (sameLook(looks(d), s.lights[d.key].look) && (d.brightness == null || Math.abs(d.brightness - s.lights[d.key].level) < 4)));
   const scenes = view.tile.scenes.filter((s) => lights.some((d) => s.lights[d.key]));
-  const saved = !playing && view.on && scenes.some(shows);
+  const saved = view.on && scenes.some(shows);
   const [held, setHeld] = useState<string | null>(null);
   const keep = () => {
     if (saved) return haptic.warn();
@@ -141,10 +97,11 @@ export default function ColorPanel({ view, go, onClose }: { view: TileView; go: 
 
   const colorful = lights.some((d) => d.hue != null);
   const someWhite = whites.length > 0;
-  const showWhites = someWhite && !playing && (!colorful || (!!firstLook && 'k' in firstLook));
-  const speed = notch ?? view.tile.speed;
+  const showWhites = someWhite && (!colorful || (!!firstLook && 'k' in firstLook));
   const swatch = firstLook && 'k' in firstLook ? nearestWhite(firstLook.k) : null;
-  const pickedName = lights.find((d) => d.key === picked)?.name;
+  const one = lights.find((d) => d.key === picked);
+  const pickedName = one?.name;
+  const lit = lights.filter((d) => d.reachable && d.on).length;
 
   return (
     <View style={{ gap: 18 }}>
@@ -152,7 +109,7 @@ export default function ColorPanel({ view, go, onClose }: { view: TileView; go: 
         <Text style={st.title} numberOfLines={1}>
           {view.name}
         </Text>
-        <PowerButton on={view.on} color={accent} size={44} label={`${view.name} on or off`} disabled={!view.reachable} onPress={() => toggle(view)} />
+        <PowerButton on={one ? one.on : view.on} color={accent} size={44} label={`${pickedName ?? view.name} on or off`} disabled={!view.reachable} onPress={() => (one ? switchOne(one) : toggle(view))} />
       </View>
 
       <View style={{ gap: 10 }}>
@@ -186,7 +143,7 @@ export default function ColorPanel({ view, go, onClose }: { view: TileView; go: 
             );
           })}
         </View>
-        {many ? <Text style={[st.sub, { paddingHorizontal: 4 }]}>{playing ? 'Fading between matching colors' : picked ? `Changing ${pickedName} only. Tap it again for all.` : 'Tap a light to change just that one'}</Text> : null}
+        {many ? <Text style={[st.sub, { paddingHorizontal: 4 }]}>{picked ? `Changing ${pickedName} only. Tap it again for all.` : `${lit && lit < lights.length ? `${lit} of ${lights.length} on. ` : ''}Tap a light to change just that one`}</Text> : null}
       </View>
 
       {many && colorful ? (
@@ -239,19 +196,9 @@ export default function ColorPanel({ view, go, onClose }: { view: TileView; go: 
       {colorful ? (
         <View style={{ gap: 12 }}>
           <View style={{ flexDirection: 'row', gap: 8 }}>
-            <Big icon="shuffle" label={many ? 'Shuffle' : 'Random'} color={C.purple} bg={C.purpleDeep} disabled={busy || !view.reachable} onPress={shuffle} />
-            {canPlay ? <Big icon={playing ? 'pause' : 'play'} label={busy ? 'One moment' : playing ? 'Pause' : 'Play'} color={playing ? C.bg : C.green} bg={playing ? C.green : C.greenDeep} disabled={busy || !view.reachable} onPress={togglePlay} /> : null}
-            {someWhite ? <Big icon="sunny-outline" label="White" color={C.text} bg={C.card} disabled={busy || !view.reachable} onPress={() => white(whites[0].k)} /> : null}
+            <Big icon="shuffle" label={many ? 'Shuffle' : 'Random'} color={C.purple} bg={C.purpleDeep} disabled={!view.reachable} onPress={shuffle} />
+            {someWhite ? <Big icon="sunny-outline" label="White" color={C.text} bg={C.card} disabled={!view.reachable} onPress={() => white(whites[0].k)} /> : null}
           </View>
-          {playing ? (
-            <View style={{ gap: 8 }}>
-              <View style={[st.between, st.label]}>
-                <Text style={st.name}>Speed</Text>
-                <Text style={st.note}>{`${speed} of 10`}</Text>
-              </View>
-              <Notches label="Speed" color={C.green} value={speed} onChange={setNotch} onDone={setSpeed} />
-            </View>
-          ) : null}
         </View>
       ) : null}
 

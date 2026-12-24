@@ -22,10 +22,6 @@ export type HomeDevice = {
   temp: number | null;
   tempMin: number | null;
   tempMax: number | null;
-  /** Who made it ("Signify Netherlands B.V." is Philips Hue). */
-  maker: string;
-  /** Every name Apple Home knows it by, for finding it on the Hue Bridge. */
-  names: string[];
 };
 
 /** What one light is showing: a color, or a white (in kelvin). */
@@ -70,8 +66,6 @@ export type Tile = {
   /** Turned off by "All off". null = real lights yes, lights on a smart outlet no. */
   allOff: boolean | null;
   scenes: Scene[];
-  /** How fast Play fades, 1–10. */
-  speed: number;
 };
 
 /**
@@ -99,8 +93,6 @@ export type Layout = {
   savedAt: number;
   /** 1 = charging plugs already got their room's icon and color. */
   looks: number;
-  /** 1 = Play's speeds use the slow slider. */
-  pace: number;
   outlets: Tile[];
   lights: Tile[];
   chargers: Charger[];
@@ -125,6 +117,8 @@ export type Charge = {
   offAt: number | null;
   /** ok = Apple Home confirmed the timer. failed = it refused. none = not confirmed (or not needed). */
   timer: 'ok' | 'failed' | 'none';
+  /** Only for your other iPhone or iPad: what it last said about its battery (shared.ts). */
+  other?: { level: number | null; at: number; end: number | null };
 };
 
 export type SleepRun = { light: string; startedAt: number; offAt: number; timer: 'ok' | 'failed' | 'none' };
@@ -147,6 +141,6 @@ export type Local = {
   /** What Den has learned about this device's charging speed, for each plug. */
   rates: Record<string, Rates>;
   track: Track | null;
-  /** Hue lights you matched by hand: device key → the light's id on the bridge. */
-  hueMap: Record<string, string>;
+  /** When your other device's last finished charge had started, so it isn't shown again. */
+  over: number;
 };
