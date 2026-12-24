@@ -12,7 +12,7 @@ export const DEFAULT_CHARGERS: Charger[] = [
 ];
 
 export function emptyLayout(): Layout {
-  return { v: 1, savedAt: 0, outlets: [], lights: [], chargers: DEFAULT_CHARGERS, sleep: { light: null, plug: null, afterHour: 20, mins: 30 } };
+  return { v: 1, savedAt: 0, looks: 1, outlets: [], lights: [], chargers: DEFAULT_CHARGERS, sleep: { light: null, plug: null, afterHour: 20, mins: 30 } };
 }
 
 /** Where a device goes the first time Den sees it. */
@@ -38,6 +38,14 @@ export function guessIcon(name: string, section: Section): IconKey {
   return section === 'lights' ? 'bulb' : 'plug';
 }
 
+/** Each room you charge in looks different, so you can't mix them up. null = no idea which room it is. */
+export function roomLook(name: string): { icon: IconKey; color: ColorKey } | null {
+  if (/bed/i.test(name)) return { icon: 'bed', color: 'purple' };
+  if (/downstairs|living|family|basement|sofa|couch/i.test(name)) return { icon: 'sofa', color: 'blue' };
+  if (/desk|office|study/i.test(name)) return { icon: 'desk', color: 'teal' };
+  return null;
+}
+
 const colorFor = (section: Section): ColorKey => (section === 'lights' ? 'orange' : 'blue');
 
 /** A tile for one device. Names like "Left" get their room in front, so they make sense alone. */
@@ -47,7 +55,7 @@ export function singleTile(d: Keyed, section: Section): Tile {
   // "Downstairs Charger" → "Downstairs": the page already says it's for charging.
   if (isCharger(d)) name = d.name.replace(/\s*charger$/i, '').trim() || null;
   if (/gradient/i.test(d.name)) name = 'TV Gradient';
-  return { id: `d:${d.key}`, name, icon: guessIcon(`${d.room} ${d.name}`, section), color: colorFor(section), refs: [d.key], folder: false, hidden: false, charger: section === 'outlets' && isCharger(d), allOff: null, scenes: [], speed: 4 };
+  return { id: `d:${d.key}`, name, icon: guessIcon(`${d.room} ${d.name}`, section), color: colorFor(section), refs: [d.key], folder: false, hidden: false, charger: section === 'outlets' && isCharger(d), allOff: null, scenes: [], speed: 4, ...(section === 'outlets' && isCharger(d) ? roomLook(d.name) : null) };
 }
 
 /** The layout on a brand-new install: rooms with several bulbs become folders. */
@@ -203,12 +211,16 @@ export function chargePlugs(layout: Layout, byKey: Map<string, Keyed>): TileView
     .filter((v): v is TileView => !!v);
 }
 
-/** Reads a saved layout, filling in anything missing. null when it isn't one. */
+/**
+ * Reads a saved layout, whatever version of Den wrote it. Anything it doesn't know (from a newer
+ * version) stays in, so saving it again never loses it.
+ */
 export function readLayout(raw: unknown): Layout | null {
   const l = raw as Partial<Layout> | null;
   if (!l || typeof l !== 'object' || !Array.isArray(l.outlets) || !Array.isArray(l.lights)) return null;
   const base = emptyLayout();
   const tile = (t: any): Tile => ({
+    ...(t && typeof t === 'object' ? t : null),
     id: String(t?.id ?? newId()),
     name: typeof t?.name === 'string' ? t.name : null,
     icon: t?.icon ?? 'bulb',
@@ -221,12 +233,59 @@ export function readLayout(raw: unknown): Layout | null {
     scenes: Array.isArray(t?.scenes) ? t.scenes.filter((x: any): x is Scene => !!x && typeof x.id === 'string' && !!x.lights && typeof x.lights === 'object') : [],
     speed: Math.max(1, Math.min(10, Math.round(Number(t?.speed) || 4))),
   });
+  // Once: charging plugs that still have the plain plug icon get their room's look.
+  const dress = (t: Tile): Tile => (t.charger && t.icon === 'plug' && t.color === 'blue' ? { ...t, ...roomLook(t.name ?? t.refs[0] ?? '') } : t);
+  const outlets = l.outlets.map(tile);
   return {
+    ...l,
     v: 1,
     savedAt: Number(l.savedAt) || 0,
-    outlets: l.outlets.map(tile),
+    looks: Number(l.looks) || 1,
+    outlets: l.looks ? outlets : outlets.map(dress),
     lights: l.lights.map(tile),
     chargers: Array.isArray(l.chargers) && l.chargers.length ? l.chargers.map((c) => ({ ...DEFAULT_CHARGERS[1], ...c })) : base.chargers,
     sleep: { ...base.sleep, ...(l.sleep ?? {}) },
   };
+}
+
+type Loose = Record<string, any>;
+const isThing = (x: unknown): x is Loose => !!x && typeof x === 'object' && !Array.isArray(x);
+
+/**
+ * An older Den saves only the parts it knows, so newer things (like scenes) go missing from its copy.
+ * This puts back whatever is missing from this device's own copy. What the older Den did change stays
+ * changed. It works because Den always writes every setting, even an empty one: missing means "never heard of it".
+ */
+export function healLayout(raw: unknown, mine: Layout | null): { raw: unknown; healed: boolean } {
+  if (!isThing(raw) || !mine) return { raw, healed: false };
+  let healed = false;
+  const fill = (theirs: Loose, ours: Loose | undefined) => {
+    if (!ours) return theirs;
+    const lost = Object.keys(ours).filter((k) => ours[k] !== undefined && !(k in theirs));
+    if (!lost.length) return theirs;
+    healed = true;
+    return { ...theirs, ...Object.fromEntries(lost.map((k) => [k, ours[k]])) };
+  };
+  const tiles = new Map<string, Loose>([...mine.outlets, ...mine.lights].map((t) => [t.id, t]));
+  const chargers = new Map<string, Loose>(mine.chargers.map((c) => [c.id, c]));
+  const each = (list: unknown, ours: Map<string, Loose>) => (Array.isArray(list) ? list.map((x) => (isThing(x) ? fill(x, ours.get(x.id)) : x)) : list);
+  const next: Loose = { ...raw };
+  if ('outlets' in raw) next.outlets = each(raw.outlets, tiles);
+  if ('lights' in raw) next.lights = each(raw.lights, tiles);
+  if ('chargers' in raw) next.chargers = each(raw.chargers, chargers);
+  if (isThing(raw.sleep)) next.sleep = fill(raw.sleep, mine.sleep);
+  const out = fill(next, mine);
+  return { raw: healed ? out : raw, healed };
+}
+
+/** A real save has the time on it. A new device counts 1, 2, 3 until it knows what's in iCloud. */
+const REAL = 1e12;
+const PATIENCE = 2 * 60_000;
+
+/**
+ * A brand-new iPhone or iPad may not have your layout from iCloud yet. Until it does, or iCloud has had
+ * two minutes and has nothing, its own changes stay here and lose to any copy that arrives.
+ */
+export function waitsForCloud(o: { savedAt: number; cloud: boolean; cloudOn: boolean; since: number; now: number }) {
+  return o.cloudOn && !o.cloud && o.savedAt < REAL && o.now - o.since < PATIENCE;
 }

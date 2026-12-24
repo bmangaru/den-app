@@ -158,7 +158,8 @@ function Router() {
           {view && shown?.name === 'light' ? <ColorPanel key={view.tile.id} view={view} go={go} onClose={close} /> : null}
           {view && shown?.name === 'menu' ? <TileMenu view={view} go={go} onClose={close} /> : null}
         </SheetBody>
-        <NoticeBar />
+        {/* "Bedroom charger is on, Undo" waits for the sheet to close, so it can't cover the sleep buttons. */}
+        {den.notice?.undo ? null : <NoticeBar />}
       </Sheet>
       {!sheet ? <NoticeBar /> : null}
     </View>

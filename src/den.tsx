@@ -2,11 +2,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import Native, { type Battery } from '../modules/den-home';
-import { minutesFor, offTime, settleCharges, settleSleep, timerName } from './charging';
+import { chargeFromTimer, minutesFor, offTime, settleCharges, settleSleep, timerName } from './charging';
 import { hsOfKelvin, lookOf, mired, type WhiteNote } from './color';
 import * as haptic from './haptics';
 import { type Keyed, matchKeys } from './keys';
-import { emptyLayout, readLayout, seedLayout, type TileView, withNewDevices } from './layout';
+import { emptyLayout, healLayout, readLayout, seedLayout, type TileView, waitsForCloud, withNewDevices } from './layout';
 import { addPoint, learn, NO_RATES, reachAt } from './learn';
 import type { Charge, Charger, Layout, Local, Look, Snapshot } from './types';
 import { widgetData } from './widget';
@@ -14,11 +14,13 @@ import { widgetData } from './widget';
 const LAYOUT_KEY = 'den.layout.v1';
 const LOCAL_KEY = 'den.local.v1';
 const EMPTY: Snapshot = { status: Native ? 'loading' : 'missing', homeName: '', hub: 'none', devices: [], timers: [] };
-const NO_LOCAL: Local = { ids: {}, charges: [], sleep: null, lastPlug: null, rates: {}, track: null, hueMap: {} };
+const NO_LOCAL: Local = { ids: {}, charges: [], sleep: null, lastPlug: null, since: 0, rates: {}, track: null, hueMap: {} };
 
 type Patch = { on?: boolean; brightness?: number; hue?: number; sat?: number; white?: number | null };
 type Pending = Record<string, Patch & { until: number }>;
 type Notice = { id: number; text: string; undo?: () => void } | null;
+/** What the line at the bottom of Home says. waiting = a new device, and iCloud hasn't answered yet. */
+export type Sync = { state: 'idle' | 'busy' | 'done' | 'waiting' | 'off'; at: number };
 /** A light and how it should look. level is left alone when it's null. */
 export type LookChange = { d: Keyed; look: Look | null; level: number | null };
 
@@ -42,7 +44,8 @@ type Ctx = {
   clearNotice: () => void;
   edit: (fn: (l: Layout) => Layout) => void;
   refresh: () => void;
-  /** The pull-down one: finishes when every light and outlet has answered. */
+  sync: Sync;
+  /** The pull-down one: syncs the layout, and finishes when every light and outlet has answered. */
   pull: () => Promise<void>;
   toggle: (v: TileView) => void;
   /** `final` = the finger lifted. */
@@ -91,6 +94,7 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
   const [battery, setBattery] = useState<Battery | null>(null);
   const [now, setNow] = useState(Date.now());
   const [notice, setNotice] = useState<Notice>(null);
+  const [sync, setSync] = useState<Sync>({ state: 'idle', at: 0 });
   const [starting, setStarting] = useState<string | null>(null);
   const [timing, setTiming] = useState<string | null>(null);
   /** Lights that Den set to a white, by Apple's id. */
@@ -118,11 +122,32 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
   /** Takes the iCloud copy when it's newer than this device's. */
   const takeCloud = useCallback(
     (text: string) => {
-      const cloud = readLayout(parse(text || null));
-      if (cloud && cloud.savedAt > (layoutRef.current?.savedAt ?? 0)) setLayout(cloud, false);
+      const mine = layoutRef.current;
+      const { raw, healed } = healLayout(parse(text || null), mine);
+      const cloud = readLayout(raw);
+      if (!cloud || cloud.savedAt <= (mine?.savedAt ?? 0)) return;
+      // An older Den dropped something: put it back in iCloud too.
+      if (healed) setLayout({ ...cloud, savedAt: cloud.savedAt + 1 }, true);
+      else setLayout(cloud, false);
     },
     [setLayout],
   );
+
+  const waiting = useCallback(() => waitsForCloud({ savedAt: layoutRef.current?.savedAt ?? 0, cloud: !!Native?.cloudRead(), cloudOn: !!Native?.cloudOn(), since: localRef.current.since, now: Date.now() }), []);
+
+  /** Swaps layouts with iCloud, both ways. The newest one wins. */
+  const syncLayout = useCallback((): Sync['state'] => {
+    if (!Native?.cloudOn()) return 'off';
+    const text = Native.cloudRead();
+    takeCloud(text);
+    if (waiting()) return 'waiting';
+    const mine = layoutRef.current;
+    if (!mine?.savedAt) return 'done';
+    // iCloud never answered, so this really is the first device: its changes can go up now.
+    const real = mine.savedAt < 1e12 ? { ...mine, savedAt: Date.now() } : mine;
+    if (real.savedAt > (readLayout(parse(Native.cloudRead() || null))?.savedAt ?? 0)) setLayout(real, true);
+    return 'done';
+  }, [takeCloud, waiting, setLayout]);
 
   const say = useCallback((text: string, note = false, undo?: () => void) => {
     if (!note) haptic.warn();
@@ -148,12 +173,13 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
         localRef.current = { ...NO_LOCAL, ...savedLocal };
         setLocalState(localRef.current);
       }
+      if (!localRef.current.since) setLocal((l) => ({ ...l, since: Date.now() }));
       const saved = readLayout(parse(rawLayout));
       if (saved) {
         layoutRef.current = saved;
         setLayoutState(saved);
       }
-      takeCloud(Native?.cloudRead() ?? '');
+      syncLayout();
       setLoaded(true);
       Native?.start().catch(() => {});
     })();
@@ -161,7 +187,7 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
       gone = true;
       subs.forEach((s) => s?.remove());
     };
-  }, [takeCloud]);
+  }, [takeCloud, syncLayout, setLocal]);
 
   const readBattery = useCallback(() => {
     Native?.battery().then(setBattery).catch(() => {});
@@ -169,9 +195,18 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
   const pull = useCallback(async () => {
     readBattery();
     setNow(Date.now());
+    setSync((s) => ({ ...s, state: 'busy' }));
+    syncLayout();
     await Native?.refresh().catch(() => {});
-  }, [readBattery]);
-  const refresh = useCallback(() => void pull(), [pull]);
+    // Once more: iCloud may have brought something in the meantime.
+    setSync({ state: syncLayout(), at: Date.now() });
+  }, [readBattery, syncLayout]);
+  const refresh = useCallback(() => {
+    readBattery();
+    setNow(Date.now());
+    syncLayout();
+    Native?.refresh().catch(() => {});
+  }, [readBattery, syncLayout]);
 
   useEffect(() => {
     readBattery();
@@ -183,13 +218,12 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
     const sub = AppState.addEventListener('change', (st) => {
       if (st !== 'active') return;
       refresh();
-      takeCloud(Native?.cloudRead() ?? '');
     });
     return () => {
       clearInterval(tick);
       sub.remove();
     };
-  }, [readBattery, refresh, takeCloud]);
+  }, [readBattery, refresh]);
 
   // ---------------- Devices ----------------
 
@@ -230,11 +264,13 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
       const before = shownRef.current;
       const next = fn(before);
       if (next === before) return;
-      const saved = { ...next, savedAt: Math.max(Date.now(), before.savedAt + 1) };
+      // A new device that hasn't heard from iCloud keeps its changes to itself, so they can't replace your real layout.
+      const hold = waiting();
+      const saved = { ...next, savedAt: hold ? before.savedAt + 1 : Math.max(Date.now(), before.savedAt + 1) };
       shownRef.current = saved;
-      setLayout(saved, true);
+      setLayout(saved, !hold);
     },
-    [setLayout],
+    [setLayout, waiting],
   );
 
   // ---------------- Switching ----------------
@@ -442,6 +478,7 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
 
   // ---------------- Charging ----------------
 
+  const stopRef = useRef<(plug: string) => void>(() => {});
   const startCharge = useCallback(
     async (c: Charger, plug: string, level: number) => {
       const d = real.get(plug);
@@ -466,6 +503,7 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
         setStarting(null);
         return say(`${where}: ${problem}`);
       }
+      say(`${where} charger is on`, true, () => stopRef.current(plug));
       if (offAt != null) {
         const why = await Native.setOffTimer(timerName(c.name, where), [d.id], offAt).catch((e: any) => String(e?.message ?? e));
         const mine = () => localRef.current.charges.some((x) => x.plug === plug && x.startedAt === t);
@@ -501,6 +539,7 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
     },
     [real, forget, power],
   );
+  stopRef.current = stopCharge;
 
   // ---------------- Sleep routine ----------------
 
@@ -603,12 +642,10 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
       const d = matched.devices.find((x) => t.deviceIds.includes(x.id));
       if (!d || d.kind !== 'outlet' || d.key === sleepKey || t.name.startsWith('Den Light ') || !d.on || t.firedAt != null || t.fireAt <= now || mine.some((c) => c.plug === d.key)) continue;
       const where = shown.outlets.find((x) => x.refs.includes(d.key))?.name ?? d.name;
-      const plain = t.name.replace(/^Den /, '');
-      const tail = ` ${timerName(where).slice(4)}`;
-      others.push({ chargerId: '', name: plain.endsWith(tail) ? plain.slice(0, -tail.length) : plain, icon: 'battery', color: 'green', mode: 'time', plug: d.key, startedAt: 0, from: null, stop: 85, rate: 1, offAt: t.fireAt, timer: 'ok' });
+      others.push(chargeFromTimer(t, d.key, where, shown.chargers));
     }
     return [...mine, ...others];
-  }, [local.charges, snap.timers, matched, now, sleepKey, shown.outlets]);
+  }, [local.charges, snap.timers, matched, now, sleepKey, shown.outlets, shown.chargers]);
 
   // ---------------- Widget ----------------
 
@@ -637,6 +674,7 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
     clearNotice,
     edit,
     refresh,
+    sync,
     pull,
     toggle,
     dim,

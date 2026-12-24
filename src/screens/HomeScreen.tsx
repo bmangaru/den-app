@@ -43,7 +43,13 @@ export default function HomeScreen({ go, onStarted }: { go: Go; onStarted: (c: C
     haptic.tick();
   };
   const refreshing = <RefreshControl refreshing={pulling} onRefresh={pull} tintColor={C.sub} />;
-  const hint = <Text style={st.hint}>Pull down to refresh.</Text>;
+  const { state, at } = den.sync;
+  const line = state === 'busy' ? 'Syncing…' : state === 'done' ? `Synced at ${clock(at)}` : state === 'waiting' ? 'Waiting for your layout from iCloud' : state === 'off' ? 'iCloud is off on this device' : 'Pull down to sync.';
+  const hint = (
+    <Text style={st.hint} accessibilityLiveRegion="polite">
+      {line}
+    </Text>
+  );
 
   const ready = snap.status === 'ready';
   const outlets = viewSection(layout, 'outlets', byKey);
@@ -76,8 +82,8 @@ export default function HomeScreen({ go, onStarted }: { go: Go; onStarted: (c: C
             {top}
             <View style={{ gap: GAP }}>
               <SectionLabel>Charge</SectionLabel>
-              <Card style={{ padding: 20 }}>
-                <ChargePanel go={go} onStarted={onStarted} tileColor="#20262F" />
+              <Card style={{ padding: 20, overflow: 'hidden' }}>
+                <ChargePanel go={go} onStarted={onStarted} tileColor="#20262F" inline />
               </Card>
             </View>
           </View>
@@ -181,7 +187,9 @@ function Running({ go, wide }: { go: Go; wide: boolean }) {
 /** Every charge reads the same way: when it turns off, the battery in the bar, and the time left. "~" = a guess. */
 function ChargeRow({ c, onPress }: { c: Charge; onPress: () => void }) {
   const { battery, now, layout, byKey, starting, reach } = useDen();
-  const where = layout.outlets.find((t) => t.refs.includes(c.plug))?.name ?? byKey.get(c.plug)?.name ?? '';
+  const plug = layout.outlets.find((t) => t.refs.includes(c.plug));
+  const where = plug?.name ?? byKey.get(c.plug)?.name ?? '';
+  const room = (plug && COLORS[plug.color]) ?? COLORS.blue;
   const busy = starting === c.plug;
   const auto = c.mode === 'auto';
   // Den can only read the battery of the device it's running on.
@@ -212,10 +220,13 @@ function ChargeRow({ c, onPress }: { c: Charge; onPress: () => void }) {
             {level != null ? <View style={[st.mark, { left: `${c.stop}%` }]} /> : null}
           </View>
         ) : null}
-        <View style={st.between}>
-          <Text style={st.sub} numberOfLines={1}>
-            {where}
-          </Text>
+        <View style={[st.between, { alignItems: 'center' }]}>
+          <View style={{ flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Sym icon={plug?.icon ?? 'plug'} size={17} color={room.color} />
+            <Text style={[st.sub, { flexShrink: 1, color: room.color, fontWeight: '600' }]} numberOfLines={1}>
+              {where}
+            </Text>
+          </View>
           {!auto && c.timer !== 'ok' && !busy ? <Text style={[st.sub, { color: C.orange }]}>No timer</Text> : <Text style={st.sub}>{left}</Text>}
         </View>
       </View>

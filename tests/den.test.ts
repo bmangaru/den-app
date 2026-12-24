@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEMO } from '../src/demo.ts';
 import { matchKeys } from '../src/keys.ts';
-import { canAdjust, chargePlugs, DEFAULT_CHARGERS, deleteFolder, inAllOff, moveTile, readLayout, saveFolder, seedLayout, viewSection, viewTile, withNewDevices } from '../src/layout.ts';
-import { duration, levelNow, minutesFor, offTime, settleCharges, settleSleep, shouldAskSleep, timerName } from '../src/charging.ts';
+import { canAdjust, chargePlugs, DEFAULT_CHARGERS, deleteFolder, healLayout, inAllOff, moveTile, patchTile, readLayout, saveFolder, seedLayout, viewSection, viewTile, waitsForCloud, withNewDevices } from '../src/layout.ts';
+import { press, startTyping } from '../src/numpad.ts';
+import { chargeFromTimer, duration, levelNow, minutesFor, offTime, settleCharges, settleSleep, shouldAskSleep, timerName } from '../src/charging.ts';
 import { hsOfKelvin, hueGap, lookOf, mired, paint, sameLook, shuffleHues, toXY, whitesFor } from '../src/color.ts';
 import { groupFor, hueSpeed, isHue, matchLights, paletteHues, playScene, readHome } from '../src/hue.ts';
 import { addPoint, learn, NO_RATES, reachAt } from '../src/learn.ts';
@@ -313,4 +314,107 @@ test('scenes and speed survive iCloud, and layouts from 1.0.0 still open', () =>
   assert.deepEqual(read.lights[0].scenes, []);
   assert.equal(read.lights[0].speed, 4);
   assert.equal(read.lights[0].allOff, null);
+});
+
+const copy = (x: unknown) => JSON.parse(JSON.stringify(x));
+
+test('an older Den keeps settings it has never heard of', () => {
+  const l = copy(seedLayout(devices));
+  l.future = { a: 1 };
+  l.lights[0].glow = 'soft';
+  l.chargers[1].wireless = true;
+  l.sleep.sound = 'rain';
+  const read = readLayout(l)!;
+  // Read, changed and saved again: all still there.
+  assert.deepEqual(copy(patchTile(read, read.lights[0].id, { name: 'Lamp' })), { ...l, lights: [{ ...l.lights[0], name: 'Lamp' }, ...l.lights.slice(1)] });
+});
+
+test('scenes that 1.0.0 dropped are put back, and what it changed stays changed', () => {
+  const scene = { id: 's', lights: { 'desk/left': { look: { h: 200, s: 100 }, level: 40 } } };
+  const base = seedLayout(devices);
+  const mine = { ...base, savedAt: 5e12, lights: base.lights.map((t) => ({ ...t, scenes: [scene], speed: 9 })) };
+  // What 1.0.0 saves: no scenes, speed, allOff or looks. It renamed one, hid one and deleted one.
+  const old = copy(mine);
+  delete old.looks;
+  old.lights = old.lights.map(({ scenes, speed, allOff, ...t }: any) => t).slice(0, -1);
+  old.lights[0].name = 'Renamed';
+  old.lights[1].hidden = true;
+  old.savedAt = 6e12;
+  const { raw, healed } = healLayout(old, mine);
+  assert.ok(healed);
+  const l = readLayout(raw)!;
+  assert.equal(l.lights.length, mine.lights.length - 1);
+  assert.equal(l.lights[0].name, 'Renamed');
+  assert.equal(l.lights[1].hidden, true);
+  assert.ok(l.lights.every((t) => t.scenes.length === 1 && t.speed === 9));
+  assert.equal(l.savedAt, 6e12);
+  // Scenes you deleted yourself stay deleted, and an up-to-date copy needs no repair.
+  const gone = copy({ ...mine, lights: mine.lights.map((t) => ({ ...t, scenes: [] })) });
+  assert.equal(healLayout(gone, mine).healed, false);
+  assert.deepEqual(readLayout(healLayout(gone, mine).raw)!.lights[0].scenes, []);
+  assert.equal(healLayout(null, mine).healed, false);
+  assert.equal(healLayout(old, null).healed, false);
+});
+
+test('rooms get their look once, and your own pick is never replaced', () => {
+  const l = copy(seedLayout(devices));
+  assert.deepEqual(l.outlets.map((t: any) => [t.icon, t.color]), [['sofa', 'blue'], ['bed', 'purple']]);
+  // From 1.1.0: plain plugs.
+  const old = copy(l);
+  delete old.looks;
+  old.outlets.forEach((t: any) => Object.assign(t, { icon: 'plug', color: 'blue' }));
+  assert.deepEqual(readLayout(old)!.outlets.map((t) => t.icon), ['sofa', 'bed']);
+  old.outlets[1].icon = 'star';
+  assert.deepEqual(readLayout(old)!.outlets.map((t) => t.icon), ['sofa', 'star']);
+  // Picked again later, on purpose.
+  const later = copy(readLayout(old));
+  later.outlets[0].icon = 'plug';
+  assert.equal(readLayout(later)!.outlets[0].icon, 'plug');
+});
+
+test('a new device waits for iCloud, an old one never does', () => {
+  const o = { savedAt: 3, cloud: false, cloudOn: true, since: 1000, now: 2000 };
+  assert.equal(waitsForCloud(o), true);
+  assert.equal(waitsForCloud({ ...o, cloud: true }), false);
+  assert.equal(waitsForCloud({ ...o, cloudOn: false }), false);
+  assert.equal(waitsForCloud({ ...o, now: 1000 + 3 * MIN }), false);
+  assert.equal(waitsForCloud({ ...o, savedAt: T0 }), false);
+});
+
+test('a charge started on the other device looks the same here', () => {
+  const at = offTime(T0, minutesFor(airpods, 27)!);
+  const t = timer({ name: timerName(airpods.name, 'Downstairs'), fireAt: at });
+  const c = chargeFromTimer(t, 'p', 'Downstairs', DEFAULT_CHARGERS);
+  assert.deepEqual([c.name, c.icon, c.color, c.mode, c.offAt], ['AirPods/Other', 'airpods', 'teal', 'level', at]);
+  for (const m of [1, 20, 40, 57]) {
+    const here = levelNow(c, T0 + m * MIN)!;
+    const there = levelNow(charge({ from: 27, offAt: at }), T0 + m * MIN)!;
+    assert.ok(Math.abs(here - there) <= 1, `${here} vs ${there}`);
+  }
+  // A speaker on a set time, a plug renamed since, a longer name, and a charger this device doesn't have.
+  const j = chargeFromTimer(timer({ name: 'Den JBL speaker Old Name', fireAt: T0 + 120 * MIN }), 'p', 'Downstairs', DEFAULT_CHARGERS);
+  assert.deepEqual([j.name, j.from, j.startedAt], ['JBL speaker', null, T0]);
+  const pro = { ...airpods, id: 'pro', name: 'AirPods Other Pro' };
+  assert.equal(chargeFromTimer(timer({ name: 'Den AirPods Other Pro Den' }), 'p', 'X', [airpods, pro]).chargerId, 'pro');
+  assert.equal(chargeFromTimer(timer({ name: 'Den Drone Downstairs' }), 'p', 'Downstairs', DEFAULT_CHARGERS).name, 'Drone');
+});
+
+test('number pad', () => {
+  const go = (from: number | null, keys: string) => {
+    let t = startTyping(from);
+    let v = from;
+    for (const k of keys) ({ typing: t, value: v } = press(t, k === '<' ? { back: true } : k === '+' ? { step: 1 } : k === '-' ? { step: -1 } : { digit: k }, 84));
+    return v;
+  };
+  assert.equal(go(45, '27'), 27);
+  assert.equal(go(null, '8'), 8);
+  assert.equal(go(null, '279'), 27);
+  assert.equal(go(null, '27<<'), null);
+  assert.equal(go(45, '<'), null);
+  assert.equal(go(45, '++'), 47);
+  assert.equal(go(84, '+'), 84);
+  assert.equal(go(null, '-'), 1);
+  assert.equal(go(null, '05'), 5);
+  assert.equal(go(null, '27+3'), 3);
+  assert.equal(go(null, '91'), 91);
 });

@@ -21,6 +21,8 @@ outlets in Apple Home, turns chargers off on time, and runs a sleep routine.
 ## Good to know
 
 - Off timers are saved in Apple Home as "Den …" and run by the home hub (Apple TV). Den removes them when they're done.
+- Den always writes every layout setting, even an empty one, and keeps settings it doesn't know. That's how an older Den can't erase
+  what a newer one added (`readLayout` and `healLayout`). So never leave a setting out: save `null` or an empty list.
 - Apple gives the same light a different id on each device, so the shared layout uses room and name instead.
 - Play saves one scene, "Den Play", on the Hue Bridge, in the room or zone that holds exactly those lights.
 - This repo is public: no keys, tokens or signing files.

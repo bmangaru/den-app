@@ -97,6 +97,8 @@ export type Layout = {
   v: 1;
   /** When you last changed something (0 = never). The newest copy wins. */
   savedAt: number;
+  /** 1 = charging plugs already got their room's icon and color. */
+  looks: number;
   outlets: Tile[];
   lights: Tile[];
   chargers: Charger[];
@@ -138,6 +140,8 @@ export type Local = {
   charges: Charge[];
   sleep: SleepRun | null;
   lastPlug: string | null;
+  /** When Den first opened here. */
+  since: number;
   /** What Den has learned about this device's charging speed, for each plug. */
   rates: Record<string, Rates>;
   track: Track | null;

@@ -44,6 +44,21 @@ export function timerName(...parts: string[]) {
   return `Den ${words || 'timer'}`.slice(0, 60).trim();
 }
 
+/** A charge your other device started, worked out from its timer in Apple Home. */
+export function chargeFromTimer(t: HomeTimer, plug: string, where: string, chargers: Charger[]): Charge {
+  // The timer is called "Den AirPods Other Downstairs". The longest match wins, so "AirPods" can't take "AirPods Pro".
+  const c = chargers.find((x) => timerName(x.name, where) === t.name) ?? chargers.filter((x) => `${t.name} `.startsWith(`${timerName(x.name)} `)).sort((a, b) => b.name.length - a.name.length)[0];
+  const base = { plug, offAt: t.fireAt, timer: 'ok' as const };
+  if (!c || c.mode === 'auto') {
+    const plain = t.name.replace(/^Den /, '');
+    const tail = ` ${timerName(where).slice(4)}`;
+    return { ...base, chargerId: '', name: plain.endsWith(tail) ? plain.slice(0, -tail.length) : plain, icon: 'battery', color: 'green', mode: 'time', startedAt: 0, from: null, stop: 85, rate: 1 };
+  }
+  // Counting back from when it ends gives the same battery your other device shows.
+  const level = c.mode === 'level';
+  return { ...base, chargerId: c.id, name: c.name, icon: c.icon, color: c.color, mode: c.mode, startedAt: t.fireAt - (level ? c.stop * c.rate : c.mins) * MIN, from: level ? 0 : null, stop: c.stop, rate: c.rate };
+}
+
 /** Ask about the sleep routine: at night, when your iPhone or iPad goes on the bedroom plug. */
 export function shouldAskSleep(o: { now: Date; afterHour: number; charger: Charger; plug: string; sleepPlug: string | null; hasLight: boolean; running: boolean }) {
   const h = o.now.getHours();

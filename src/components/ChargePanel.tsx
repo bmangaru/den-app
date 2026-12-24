@@ -1,47 +1,58 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Go } from '../../App';
 import { clock, duration, minutesFor, offTime } from '../charging';
 import { useDen } from '../den';
 import * as haptic from '../haptics';
 import { COLORS } from '../icons';
-import { chargePlugs } from '../layout';
+import { chargePlugs, type TileView } from '../layout';
 import { openMenu } from '../menu';
+import { keypadIn, listEnter } from '../motion';
+import { type Key, press, startTyping, type Typing } from '../numpad';
 import { C } from '../theme';
 import type { Charger } from '../types';
 import { Ionicons } from '@expo/vector-icons';
-import { Badge } from './Sym';
+import { Badge, Sym } from './Sym';
 import DragBar from './DragBar';
-import { Button, SectionLabel } from './ui';
+import NumberPad from './NumberPad';
+import { SectionLabel } from './ui';
 
 /** "What are you charging?": the sheet on iPhone, and the left side of the iPad page. */
-export default function ChargePanel({ device, go, onStarted, tileColor = C.card }: { device?: string; go: Go; onStarted: (c: Charger, plug: string) => void; tileColor?: string }) {
-  const { layout, byKey, charges, battery, now, local, startCharge, starting, edit, say, reach } = useDen();
+export default function ChargePanel({ device, go, onStarted, tileColor = C.card, inline = false }: { /** Part of the iPad page, not a sheet. */ inline?: boolean; device?: string; go: Go; onStarted: (c: Charger, plug: string) => void; tileColor?: string }) {
+  const { layout, byKey, charges, battery, now, startCharge, starting, edit, say, reach } = useDen();
   const chargers = layout.chargers;
   const plugs = chargePlugs(layout, byKey);
   const [id, setId] = useState(device ?? chargers[0]?.id);
-  const [plug, setPlug] = useState<string | null>(local.lastPlug);
   const [level, setLevel] = useState<number | null>(null);
+  // Set while the number pad is open.
+  const [typing, setTyping] = useState<Typing | null>(null);
+  const live = useRef<Typing | null>(null);
+  const insets = useSafeAreaInsets();
   useEffect(() => {
-    if (device) setId(device);
+    if (!device) return;
+    setId(device);
+    setLevel(null);
+    setTyping(null);
   }, [device]);
 
   const c = chargers.find((x) => x.id === id) ?? chargers[0];
   if (!c) return null;
-  const where = plugs.find((p) => p.tile.refs[0] === plug) ?? plugs[0];
-  const key = where?.tile.refs[0];
   // The battery starts empty, so a leftover number never looks like a real reading.
   const unset = c.mode === 'level' && level == null;
-  const start = Math.min(c.stop - 1, level ?? 0);
+  const past = c.mode === 'level' && level != null && level >= c.stop;
+  const start = level ?? 0;
   const mins = minutesFor(c, start);
-  const about = c.mode === 'auto' && key ? reach(key, c.stop) : null;
-  const running = charges.find((x) => x.plug === key);
+  const good = !unset && !past;
+  const pad = c.mode === 'level' ? typing : null;
   const me = battery?.pad ? 'This iPad' : 'This iPhone';
 
   const pick = (next: Charger) => {
     haptic.tap();
     setId(next.id);
     setLevel(null);
+    setTyping(null);
   };
   const move = (from: Charger, by: 1 | -1) =>
     edit((l) => {
@@ -59,12 +70,26 @@ export default function ChargePanel({ device, go, onStarted, tileColor = C.card 
       ...(i < chargers.length - 1 ? [{ label: 'Move right', run: () => move(x, 1) }] : []),
     ]);
 
-  const begin = () => {
-    if (!key || !where) return say('Pick which outlets are chargers first: hold an outlet, then Edit');
-    if (!where.reachable) return say(`${where.name} isn’t responding`);
+  // Every key builds on the one before, even when two land before the next redraw.
+  const type = (next: Typing | null) => {
+    live.current = next;
+    setTyping(next);
+  };
+  const key = (k: Key) => {
+    if (!live.current) return;
+    const p = press(live.current, k, c.stop - 1);
+    type(p.typing);
+    setLevel(p.value);
+  };
+
+  /** Tapping a room starts it there, so there's no room picked for you to miss. */
+  const begin = (p: TileView) => {
+    const plug = p.tile.refs[0];
+    if (!p.reachable) return say(`${p.name} isn’t responding`);
     haptic.tap();
-    startCharge(c, key, start);
-    onStarted(c, key);
+    startCharge(c, plug, start);
+    if (inline) setLevel(null);
+    onStarted(c, plug);
   };
 
   return (
@@ -98,41 +123,34 @@ export default function ChargePanel({ device, go, onStarted, tileColor = C.card 
         </Pressable>
       </View>
 
-      <View style={{ gap: 10 }}>
-        <SectionLabel>Where</SectionLabel>
-        <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-          {plugs.map((p) => {
-            const on = p === where;
-            return (
-              <Pressable
-                key={p.tile.id}
-                accessibilityRole="button"
-                accessibilityState={{ selected: on }}
-                onPress={() => {
-                  haptic.tap();
-                  setPlug(p.tile.refs[0]);
-                }}
-                style={[st.where, { backgroundColor: on ? C.blue : C.line, opacity: p.reachable ? 1 : 0.5 }]}
-              >
-                <Text style={[st.whereText, on && { color: C.bg }]} numberOfLines={1}>
-                  {p.name}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-        {running ? (
-          <Text style={st.note}>{`${running.name} ${running.name.endsWith('s') ? 'are' : 'is'} charging here. Starting replaces it.`}</Text>
-        ) : where && !where.reachable ? (
-          <Text style={st.note}>{`${where.name} isn’t responding right now.`}</Text>
-        ) : null}
-      </View>
-
       {c.mode !== 'time' ? (
         <View style={{ gap: 8 }}>
           <View style={st.line}>
             <Text style={st.ask}>{c.mode === 'auto' ? me : 'Battery now'}</Text>
-            {unset ? <Text style={[st.ask, { color: C.sub, lineHeight: 34 }]}>Set your battery</Text> : <Text style={st.percent}>{c.mode === 'auto' ? (battery && battery.level >= 0 ? `${battery.level}%` : '–') : `${start}%`}</Text>}
+            {c.mode === 'auto' ? (
+              <Text style={st.percent}>{battery && battery.level >= 0 ? `${battery.level}%` : '–'}</Text>
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Type your battery"
+                accessibilityValue={{ text: unset ? 'empty' : `${start}%` }}
+                onPress={() => {
+                  haptic.tap();
+                  if (!pad) type(startTyping(level));
+                }}
+                style={[st.field, !!pad && st.fieldOn]}
+              >
+                {!pad && unset ? (
+                  <Text style={{ color: C.text, fontSize: 15, fontWeight: '600' }}>Set your battery</Text>
+                ) : (
+                  <>
+                    <Text style={[st.percent, !!pad?.fresh && { color: C.sub }]}>{pad ? pad.buf : start}</Text>
+                    {pad ? <View style={st.caret} /> : null}
+                    <Text style={st.sign}>%</Text>
+                  </>
+                )}
+              </Pressable>
+            )}
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
             <View style={{ flex: 1 }}>
@@ -146,23 +164,77 @@ export default function ChargePanel({ device, go, onStarted, tileColor = C.card 
                 stopColor={C.greenDeep}
                 handle={c.mode === 'level'}
                 disabled={c.mode === 'auto'}
-                onChange={setLevel}
+                onChange={(v) => {
+                  setLevel(v);
+                  if (live.current && pad) type(startTyping(v));
+                }}
                 onDone={() => haptic.tick()}
               />
             </View>
             <View style={st.nub} />
           </View>
-          {c.mode === 'level' ? <Text style={[st.small, { fontSize: 13, paddingHorizontal: 4 }]}>Check your battery widget, then drag the bar to match.</Text> : null}
+          {unset && !pad ? <Text style={[st.small, { fontSize: 13, paddingHorizontal: 4 }]}>Check your battery widget, then type it or drag the bar.</Text> : null}
         </View>
       ) : null}
 
-      <View style={{ alignItems: 'center', gap: 2 }}>
-        <Text style={st.small}>Turns off at</Text>
-        <Text style={st.big}>{unset ? '–:––' : about != null ? `~${clock(about)}` : mins == null ? `${c.stop}%` : clock(offTime(now, mins))}</Text>
-        <Text style={st.small}>{unset ? 'Drag the bar first' : about != null ? `About ${c.stop}%, using your automation` : mins == null ? 'Using your automation' : c.mode === 'time' ? `${duration(mins)} from now` : `${duration(mins)} from now, about ${c.stop}%`}</Text>
-      </View>
+      {pad ? (
+        <Animated.View entering={inline ? listEnter : keypadIn} style={[st.pad, { marginBottom: inline ? -20 : -(Math.max(20, insets.bottom) + 8), paddingBottom: inline ? 12 : Math.max(20, insets.bottom) + 4 }]}>
+          <NumberPad
+            hint={unset ? 'Check your battery widget' : past ? `Already at ${c.stop}% or more` : `Off at ${clock(offTime(now, mins!))}, ${duration(mins!)} from now`}
+            warn={past}
+            next={good}
+            onKey={key}
+            onNext={() => type(null)}
+            onHide={() => {
+              haptic.tap();
+              type(null);
+            }}
+          />
+        </Animated.View>
+      ) : (
+        <>
+          <View style={{ alignItems: 'center', gap: 2 }}>
+            <Text style={st.small}>Turns off at</Text>
+            <Text style={st.big}>{!good ? '–:––' : mins == null ? `${c.stop}%` : clock(offTime(now, mins))}</Text>
+            <Text style={[st.small, past && { color: C.orange }]}>{unset ? 'Set your battery first' : past ? `Already at ${c.stop}% or more` : mins == null ? 'Using your automation' : c.mode === 'time' ? `${duration(mins)} from now` : `${duration(mins)} from now, about ${c.stop}%`}</Text>
+          </View>
 
-      <Button label={starting ? 'Starting…' : 'Start charging'} kind="go" disabled={!!starting || !plugs.length || unset} onPress={begin} />
+          <View style={{ gap: 10 }}>
+            <SectionLabel>{good ? 'Tap a room to start' : 'Then tap a room'}</SectionLabel>
+            {!plugs.length ? <Text style={st.note}>Pick which outlets are chargers first: hold an outlet, then Edit.</Text> : null}
+            <View style={st.grid}>
+              {plugs.map((p) => {
+                const at = p.tile.refs[0];
+                const running = charges.find((x) => x.plug === at);
+                const about = c.mode === 'auto' ? reach(at, c.stop) : null;
+                const line = starting === at ? 'Starting…' : !p.reachable ? 'No response' : running ? `Replaces ${running.name}` : about != null ? `Off at ~${clock(about)}` : 'Start charging';
+                const off = !good || !!starting;
+                return (
+                  <Pressable
+                    key={p.tile.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: off }}
+                    accessibilityLabel={`Charge ${c.name} in ${p.name}. ${line}`}
+                    disabled={off}
+                    onPress={() => begin(p)}
+                    style={({ pressed }) => [st.room, { backgroundColor: (COLORS[p.tile.color] ?? COLORS.blue).color, opacity: off || !p.reachable ? 0.4 : pressed ? 0.8 : 1 }]}
+                  >
+                    <Sym icon={p.tile.icon} size={34} color={C.bg} />
+                    <View>
+                      <Text style={st.roomName} numberOfLines={1}>
+                        {p.name}
+                      </Text>
+                      <Text style={st.roomLine} numberOfLines={1}>
+                        {line}
+                      </Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        </>
+      )}
     </View>
   );
 }
@@ -172,10 +244,16 @@ const st = StyleSheet.create({
   tile: { flexBasis: '48%', flexGrow: 1, height: 60, borderRadius: 18, borderWidth: 2, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8 },
   name: { flex: 1, color: C.text, fontSize: 14, fontWeight: '600' },
   add: { width: 40, height: 40, borderRadius: 20, backgroundColor: C.line, alignItems: 'center', justifyContent: 'center' },
-  where: { flexGrow: 1, flexBasis: 100, height: 46, borderRadius: 999, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14 },
-  whereText: { color: C.text, fontSize: 15, fontWeight: '600' },
+  room: { flexBasis: '48%', flexGrow: 1, height: 104, borderRadius: 18, paddingVertical: 12, paddingHorizontal: 14, justifyContent: 'space-between', alignItems: 'flex-start' },
+  roomName: { color: C.bg, fontSize: 18, fontWeight: '700' },
+  roomLine: { color: C.bg, fontSize: 13, fontWeight: '600' },
+  pad: { marginHorizontal: -20, paddingHorizontal: 8, backgroundColor: '#171B21', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#2A313B' },
+  field: { height: 44, minWidth: 84, paddingHorizontal: 12, borderRadius: 10, borderWidth: 2, borderColor: 'transparent', backgroundColor: C.line, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 2 },
+  fieldOn: { backgroundColor: '#16233A', borderColor: '#4C8DF6' },
+  caret: { width: 2, height: 24, backgroundColor: '#4C8DF6' },
+  sign: { color: C.sub, fontSize: 18, fontWeight: '700' },
   note: { color: C.orange, fontSize: 14, paddingHorizontal: 4 },
-  line: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', paddingHorizontal: 4 },
+  line: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 44, paddingLeft: 4 },
   ask: { color: C.text, fontSize: 16, fontWeight: '600' },
   percent: { color: C.text, fontSize: 28, fontWeight: '700', fontVariant: ['tabular-nums'] },
   nub: { width: 5, height: 20, borderTopRightRadius: 4, borderBottomRightRadius: 4, backgroundColor: C.line },
