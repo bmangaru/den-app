@@ -31,6 +31,7 @@
         "com.apple.security.application-groups": [
           "group.com.brianmangaru.den"
         ],
+        "com.apple.developer.icloud-container-identifiers": [],
         "com.apple.developer.ubiquity-kvstore-identifier": "2QT89FAU2Y.com.brianmangaru.den"
       },
       "icon": {
