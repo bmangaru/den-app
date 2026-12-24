@@ -1,0 +1,49 @@
+# Builds Den on GitHub's own Mac and sends it to TestFlight.
+# Free for this public repo, so there's no monthly build limit.
+# Start it from GitHub: Actions › "iOS build → TestFlight" › Run workflow.
+# Needs the secret EXPO_TOKEN (repo Settings › Secrets and variables › Actions).
+
+name: iOS build → TestFlight
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ios-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # GitHub's Xcode 27 Mac (Apple chip). Apple wants every upload built with the
+    # iOS 27 SDK from April 2027; this image has Xcode 27 as its default, so no
+    # separate "pick Xcode" step is needed. (macos-latest still means Xcode 26.)
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show which Xcode and iOS SDK this build uses
+        run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-version
+      # Den's package-lock.json was made with Node 24 (npm 11), and eas.json pins 24.22.1.
+      # An older npm reads the lock differently and `npm ci` fails, which already
+      # happened once on Expo's servers. So use the same Node here.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          cache: npm
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+      - run: npm ci
+      - name: Build the app (on this Mac, not Expo's servers)
+        run: eas build --platform ios --profile production --local --non-interactive --output "$RUNNER_TEMP/Den.ipa"
+      - name: Send to TestFlight
+        run: eas submit --platform ios --profile production --path "$RUNNER_TEMP/Den.ipa" --non-interactive
+      - name: Keep a copy of the app file
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Den-ipa
+          path: ${{ runner.temp }}/Den.ipa
+          if-no-files-found: ignore
+          retention-days: 7

@@ -1,0 +1,22 @@
+// Same palette as Commute and Lift, so the apps look like one suite.
+export const C = {
+  bg: '#0E1116',
+  card: '#1A1F27',
+  line: '#262C36',
+  text: '#F2F4F7',
+  sub: '#9AA4B2',
+  faint: '#C7CED8',
+  blue: '#5AA9FF',
+  blueDeep: '#16324F',
+  blueSoft: '#BFDDFF',
+  orange: '#FFB86B',
+  orangeDeep: '#3A2A17',
+  green: '#34C759',
+  greenDeep: '#1E3A2A',
+  purple: '#C59BFF',
+  purpleDeep: '#2C2140',
+  teal: '#4FD1C5',
+  tealDeep: '#173A38',
+  red: '#FF6B61',
+  redDeep: '#3A1D1D',
+};

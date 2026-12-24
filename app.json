@@ -1,0 +1,59 @@
+{
+  "expo": {
+    "name": "Den",
+    "slug": "den",
+    "scheme": "den",
+    "version": "1.0.0",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0E1116",
+    "ios": {
+      "bundleIdentifier": "com.brianmangaru.den",
+      "appleTeamId": "2QT89FAU2Y",
+      "supportsTablet": true,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSHomeKitUsageDescription": "Den uses Apple Home to turn your lights and outlets on and off, and to set charging and sleep timers.",
+        "NSBluetoothAlwaysUsageDescription": "Den uses Bluetooth only for the AirPods battery test in Setup.",
+        "UISupportedInterfaceOrientations": [
+          "UIInterfaceOrientationPortrait"
+        ],
+        "UISupportedInterfaceOrientations~ipad": [
+          "UIInterfaceOrientationPortrait",
+          "UIInterfaceOrientationPortraitUpsideDown",
+          "UIInterfaceOrientationLandscapeLeft",
+          "UIInterfaceOrientationLandscapeRight"
+        ]
+      },
+      "entitlements": {
+        "com.apple.developer.homekit": true,
+        "com.apple.security.application-groups": [
+          "group.com.brianmangaru.den"
+        ],
+        "com.apple.developer.ubiquity-kvstore-identifier": "2QT89FAU2Y.com.brianmangaru.den"
+      },
+      "icon": {
+        "light": "./assets/icon.png",
+        "dark": "./assets/icon.png",
+        "tinted": "./assets/icon-tinted.png"
+      }
+    },
+    "plugins": [
+      "@bacons/apple-targets"
+    ],
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "owner": "bsmangaru",
+    "extra": {
+      "eas": {
+        "projectId": "28a10df8-aade-46ca-96ac-772136163caf"
+      }
+    },
+    "updates": {
+      "url": "https://u.expo.dev/28a10df8-aade-46ca-96ac-772136163caf"
+    },
+    "android": {}
+  }
+}

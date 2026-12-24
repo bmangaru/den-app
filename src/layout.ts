@@ -1,0 +1,218 @@
+import type { ColorKey, IconKey } from './icons';
+import type { Keyed } from './keys';
+import type { Charger, Layout, Section, Tile } from './types';
+
+export const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+export const DEFAULT_CHARGERS: Charger[] = [
+  { id: 'phone', name: 'iPhone/iPad', icon: 'phone', color: 'blue', mode: 'auto', mins: 60, stop: 85, rate: 1 },
+  { id: 'airpods', name: 'AirPods/Other', icon: 'airpods', color: 'teal', mode: 'level', mins: 60, stop: 85, rate: 1 },
+  { id: 'jbl', name: 'JBL speaker', icon: 'speaker', color: 'orange', mode: 'time', mins: 120, stop: 85, rate: 1 },
+];
+
+export function emptyLayout(): Layout {
+  return { v: 1, savedAt: 0, outlets: [], lights: [], chargers: DEFAULT_CHARGERS, sleep: { light: null, plug: null, afterHour: 20, mins: 30 } };
+}
+
+/** Where a device goes the first time Den sees it. */
+export function sectionOf(d: Keyed): Section {
+  if (d.kind === 'light' || d.lamp) return 'lights';
+  return /light|lamp|pole/i.test(d.name) ? 'lights' : 'outlets';
+}
+
+const isCharger = (d: Keyed) => d.kind === 'outlet' && /charg|usb/i.test(d.name);
+
+/** A sensible first icon, guessed from the name. */
+export function guessIcon(name: string, section: Section): IconKey {
+  const has = (re: RegExp) => re.test(name);
+  if (has(/x-?ma[sx]|christmas|tree/i)) return 'tree';
+  if (has(/outside|porch|outdoor/i)) return 'house';
+  if (has(/tv|gradient/i)) return 'tv';
+  if (has(/pole|floor/i)) return 'pole';
+  if (has(/desk/i)) return 'desk';
+  if (has(/roof|ceiling/i)) return 'ceiling';
+  if (has(/shelf/i)) return 'shelf';
+  if (has(/strip/i)) return 'strip';
+  if (has(/lamp/i)) return 'lamp';
+  return section === 'lights' ? 'bulb' : 'plug';
+}
+
+const colorFor = (section: Section): ColorKey => (section === 'lights' ? 'orange' : 'blue');
+
+/** A tile for one device. Names like "Left" get their room in front, so they make sense alone. */
+export function singleTile(d: Keyed, section: Section): Tile {
+  const vague = /^(left|right|middle|center|light|outlet|lamp|plug)$/i.test(d.name.trim());
+  let name: string | null = vague && d.room ? `${d.room} ${d.name}` : null;
+  // "Downstairs Charger" → "Downstairs": the page already says it's for charging.
+  if (isCharger(d)) name = d.name.replace(/\s*charger$/i, '').trim() || null;
+  if (/gradient/i.test(d.name)) name = 'TV Gradient';
+  return { id: `d:${d.key}`, name, icon: guessIcon(`${d.room} ${d.name}`, section), color: colorFor(section), refs: [d.key], folder: false, hidden: false, charger: section === 'outlets' && isCharger(d) };
+}
+
+/** The layout on a brand-new install: rooms with several bulbs become folders. */
+export function seedLayout(devices: Keyed[]): Layout {
+  const layout = emptyLayout();
+  const bulbs = new Map<string, Keyed[]>();
+  for (const d of devices) if (d.kind === 'light') bulbs.set(d.room, [...(bulbs.get(d.room) ?? []), d]);
+  const inFolder = new Set<string>();
+  for (const [room, list] of bulbs) {
+    if (!room || list.length < 2) continue;
+    list.forEach((d) => inFolder.add(d.key));
+    layout.lights.push({
+      id: `f:${room.toLowerCase()}`,
+      name: room,
+      icon: guessIcon(room, 'lights'),
+      color: 'orange',
+      refs: list.map((d) => d.key),
+      folder: true,
+      // The old LIFX bulbs start hidden; Setup brings them back.
+      hidden: /lifx/i.test(room),
+      charger: false,
+    });
+  }
+  for (const d of devices) {
+    if (inFolder.has(d.key)) continue;
+    const section = sectionOf(d);
+    layout[section].push(singleTile(d, section));
+  }
+  // Downstairs first, like Brian's old shortcut.
+  layout.outlets.sort((a, b) => Number(b.charger) - Number(a.charger));
+  // Anything that isn't answering starts at the bottom.
+  const up = new Set(devices.filter((d) => d.reachable).map((d) => d.key));
+  layout.lights.sort((a, b) => Number(b.refs.some((r) => up.has(r))) - Number(a.refs.some((r) => up.has(r))));
+  layout.sleep.light = devices.find((d) => /light pole/i.test(d.name))?.key ?? null;
+  layout.sleep.plug = layout.outlets.find((t) => t.charger && /bedroom/i.test(t.name ?? t.refs[0]))?.refs[0] ?? null;
+  return layout;
+}
+
+/** Adds a tile for any device that isn't in the layout yet. */
+export function withNewDevices(layout: Layout, devices: Keyed[]): Layout {
+  const known = new Set([...layout.outlets, ...layout.lights].flatMap((t) => t.refs));
+  const fresh = devices.filter((d) => !known.has(d.key));
+  if (!fresh.length) return layout;
+  const next = { ...layout, outlets: [...layout.outlets], lights: [...layout.lights] };
+  for (const d of fresh) {
+    const section = sectionOf(d);
+    next[section].push(singleTile(d, section));
+  }
+  return next;
+}
+
+export type TileView = {
+  tile: Tile;
+  section: Section;
+  name: string;
+  devices: Keyed[];
+  reachable: boolean;
+  on: boolean;
+  /** Average brightness of what can dim, or null. */
+  level: number | null;
+  sub: string;
+};
+
+export function viewTile(tile: Tile, section: Section, byKey: Map<string, Keyed>): TileView | null {
+  const devices = tile.refs.map((r) => byKey.get(r)).filter((d): d is Keyed => !!d);
+  if (!devices.length) return null;
+  const up = devices.filter((d) => d.reachable);
+  const lit = up.filter((d) => d.on);
+  const dims = (lit.length ? lit : up).filter((d) => d.brightness != null);
+  const level = dims.length ? Math.round(dims.reduce((n, d) => n + d.brightness!, 0) / dims.length) : null;
+  const on = lit.length > 0;
+  let sub = 'Off';
+  if (!up.length) sub = 'No response';
+  else if (on) {
+    const amount = level != null ? `${level}%` : 'On';
+    const noun = section === 'lights' ? 'light' : 'outlet';
+    sub = devices.length > 1 ? `${lit.length} ${noun}${lit.length === 1 ? '' : 's'}, ${amount}` : amount;
+  }
+  return { tile, section, name: tile.name ?? devices[0].name, devices, reachable: up.length > 0, on, level, sub };
+}
+
+export function viewSection(layout: Layout, section: Section, byKey: Map<string, Keyed>, hidden = false): TileView[] {
+  return layout[section]
+    .filter((t) => t.hidden === hidden)
+    .map((t) => viewTile(t, section, byKey))
+    .filter((v): v is TileView => !!v);
+}
+
+export function findTile(layout: Layout, id: string): { tile: Tile; section: Section } | null {
+  for (const section of ['outlets', 'lights'] as const) {
+    const tile = layout[section].find((t) => t.id === id);
+    if (tile) return { tile, section };
+  }
+  return null;
+}
+
+export function patchTile(layout: Layout, id: string, patch: Partial<Tile>): Layout {
+  const go = (l: Tile[]) => l.map((t) => (t.id === id ? { ...t, ...patch } : t));
+  return { ...layout, outlets: go(layout.outlets), lights: go(layout.lights) };
+}
+
+/** Swaps a tile with the one shown next to it (`shown` = the ids on screen, in order). */
+export function moveTile(layout: Layout, section: Section, id: string, by: 1 | -1, shown: string[]): Layout {
+  const other = shown[shown.indexOf(id) + by];
+  if (!shown.includes(id) || !other) return layout;
+  const list = [...layout[section]];
+  const a = list.findIndex((t) => t.id === id);
+  const b = list.findIndex((t) => t.id === other);
+  if (a < 0 || b < 0) return layout;
+  [list[a], list[b]] = [list[b], list[a]];
+  return { ...layout, [section]: list };
+}
+
+/**
+ * Saves a folder. Its devices leave wherever they were, and any taken out become tiles again.
+ * An empty folder is deleted.
+ */
+export function saveFolder(layout: Layout, section: Section, folder: Tile, byKey: Map<string, Keyed>): Layout {
+  const before = layout[section].find((t) => t.id === folder.id);
+  const removed = (before?.refs ?? []).filter((r) => !folder.refs.includes(r));
+  const inside = new Set(folder.refs);
+  const strip = (l: Tile[]) => l.map((t) => (t.id === folder.id ? t : { ...t, refs: t.refs.filter((r) => !inside.has(r)) })).filter((t) => t.id === folder.id || t.refs.length);
+  const next: Layout = { ...layout, outlets: strip(layout.outlets), lights: strip(layout.lights) };
+  let list = next[section];
+  if (!folder.refs.length) list = list.filter((t) => t.id !== folder.id);
+  else if (before) list = list.map((t) => (t.id === folder.id ? folder : t));
+  else list = [folder, ...list];
+  const back = removed.map((r) => byKey.get(r)).filter((d): d is Keyed => !!d).map((d) => singleTile(d, section));
+  return { ...next, [section]: [...list, ...back] };
+}
+
+export function deleteFolder(layout: Layout, id: string, byKey: Map<string, Keyed>): Layout {
+  const found = findTile(layout, id);
+  if (!found) return layout;
+  return saveFolder(layout, found.section, { ...found.tile, refs: [] }, byKey);
+}
+
+/** The plugs offered under "Where". */
+export function chargePlugs(layout: Layout, byKey: Map<string, Keyed>): TileView[] {
+  return layout.outlets
+    .filter((t) => t.charger)
+    .map((t) => viewTile(t, 'outlets', byKey))
+    .filter((v): v is TileView => !!v);
+}
+
+/** Reads a saved layout, filling in anything missing. null when it isn't one. */
+export function readLayout(raw: unknown): Layout | null {
+  const l = raw as Partial<Layout> | null;
+  if (!l || typeof l !== 'object' || !Array.isArray(l.outlets) || !Array.isArray(l.lights)) return null;
+  const base = emptyLayout();
+  const tile = (t: any): Tile => ({
+    id: String(t?.id ?? newId()),
+    name: typeof t?.name === 'string' ? t.name : null,
+    icon: t?.icon ?? 'bulb',
+    color: t?.color ?? 'blue',
+    refs: Array.isArray(t?.refs) ? t.refs.map(String) : [],
+    folder: !!t?.folder,
+    hidden: !!t?.hidden,
+    charger: !!t?.charger,
+  });
+  return {
+    v: 1,
+    savedAt: Number(l.savedAt) || 0,
+    outlets: l.outlets.map(tile),
+    lights: l.lights.map(tile),
+    chargers: Array.isArray(l.chargers) && l.chargers.length ? l.chargers.map((c) => ({ ...DEFAULT_CHARGERS[1], ...c })) : base.chargers,
+    sleep: { ...base.sleep, ...(l.sleep ?? {}) },
+  };
+}
