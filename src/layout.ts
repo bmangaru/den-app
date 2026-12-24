@@ -12,7 +12,7 @@ export const DEFAULT_CHARGERS: Charger[] = [
 ];
 
 export function emptyLayout(): Layout {
-  return { v: 1, savedAt: 0, looks: 1, outlets: [], lights: [], chargers: DEFAULT_CHARGERS, sleep: { light: null, plug: null, afterHour: 20, mins: 30 } };
+  return { v: 1, savedAt: 0, looks: 1, pace: 1, outlets: [], lights: [], chargers: DEFAULT_CHARGERS, sleep: { light: null, plug: null, afterHour: 20, mins: 30 } };
 }
 
 /** Where a device goes the first time Den sees it. */
@@ -55,7 +55,7 @@ export function singleTile(d: Keyed, section: Section): Tile {
   // "Downstairs Charger" → "Downstairs": the page already says it's for charging.
   if (isCharger(d)) name = d.name.replace(/\s*charger$/i, '').trim() || null;
   if (/gradient/i.test(d.name)) name = 'TV Gradient';
-  return { id: `d:${d.key}`, name, icon: guessIcon(`${d.room} ${d.name}`, section), color: colorFor(section), refs: [d.key], folder: false, hidden: false, charger: section === 'outlets' && isCharger(d), allOff: null, scenes: [], speed: 4, ...(section === 'outlets' && isCharger(d) ? roomLook(d.name) : null) };
+  return { id: `d:${d.key}`, name, icon: guessIcon(`${d.room} ${d.name}`, section), color: colorFor(section), refs: [d.key], folder: false, hidden: false, charger: section === 'outlets' && isCharger(d), allOff: null, scenes: [], speed: 5, ...(section === 'outlets' && isCharger(d) ? roomLook(d.name) : null) };
 }
 
 /** The layout on a brand-new install: rooms with several bulbs become folders. */
@@ -79,7 +79,7 @@ export function seedLayout(devices: Keyed[]): Layout {
       charger: false,
       allOff: null,
       scenes: [],
-      speed: 4,
+      speed: 5,
     });
   }
   for (const d of devices) {
@@ -164,15 +164,14 @@ export function patchTile(layout: Layout, id: string, patch: Partial<Tile>): Lay
   return { ...layout, outlets: go(layout.outlets), lights: go(layout.lights) };
 }
 
-/** Swaps a tile with the one shown next to it (`shown` = the ids on screen, in order). */
-export function moveTile(layout: Layout, section: Section, id: string, by: 1 | -1, shown: string[]): Layout {
-  const other = shown[shown.indexOf(id) + by];
-  if (!shown.includes(id) || !other) return layout;
+/** Puts a tile where another one is. The rest slide over. */
+export function placeTile(layout: Layout, section: Section, id: string, spot: string): Layout {
   const list = [...layout[section]];
-  const a = list.findIndex((t) => t.id === id);
-  const b = list.findIndex((t) => t.id === other);
-  if (a < 0 || b < 0) return layout;
-  [list[a], list[b]] = [list[b], list[a]];
+  const from = list.findIndex((t) => t.id === id);
+  const to = list.findIndex((t) => t.id === spot);
+  if (from < 0 || to < 0 || from === to) return layout;
+  const [tile] = list.splice(from, 1);
+  list.splice(to, 0, tile);
   return { ...layout, [section]: list };
 }
 
@@ -231,7 +230,7 @@ export function readLayout(raw: unknown): Layout | null {
     charger: !!t?.charger,
     allOff: typeof t?.allOff === 'boolean' ? t.allOff : null,
     scenes: Array.isArray(t?.scenes) ? t.scenes.filter((x: any): x is Scene => !!x && typeof x.id === 'string' && !!x.lights && typeof x.lights === 'object') : [],
-    speed: Math.max(1, Math.min(10, Math.round(Number(t?.speed) || 4))),
+    speed: Math.max(1, Math.min(10, l.pace ? Math.round(Number(t?.speed) || 5) : 5)),
   });
   // Once: charging plugs that still have the plain plug icon get their room's look.
   const dress = (t: Tile): Tile => (t.charger && t.icon === 'plug' && t.color === 'blue' ? { ...t, ...roomLook(t.name ?? t.refs[0] ?? '') } : t);
@@ -241,6 +240,7 @@ export function readLayout(raw: unknown): Layout | null {
     v: 1,
     savedAt: Number(l.savedAt) || 0,
     looks: Number(l.looks) || 1,
+    pace: Number(l.pace) || 1,
     outlets: l.looks ? outlets : outlets.map(dress),
     lights: l.lights.map(tile),
     chargers: Array.isArray(l.chargers) && l.chargers.length ? l.chargers.map((c) => ({ ...DEFAULT_CHARGERS[1], ...c })) : base.chargers,

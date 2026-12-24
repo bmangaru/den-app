@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Go } from '../../App';
 import { lookOf, nearestWhite, paint, sameLook, shuffleHues, turn, WHITES, whitesFor } from '../color';
@@ -18,7 +18,6 @@ import Pie from './Pie';
 import PowerButton from './PowerButton';
 import { Button } from './ui';
 
-const looks = (d: Keyed): Look | null => (d.white != null ? { k: d.white } : lookOf(d));
 
 /** A light, or a folder's lights: color, whites, saved scenes, Play and brightness. Only shows what they can do. */
 export default function ColorPanel({ view, go, onClose }: { view: TileView; go: Go; onClose: () => void }) {
@@ -27,6 +26,18 @@ export default function ColorPanel({ view, go, onClose }: { view: TileView; go: 
   const [picked, setPicked] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState<number | null>(null);
+
+  const canPlay = hue.canPlay(view);
+  const playing = canPlay && hue.playing(view);
+  /** While it fades, the bridge knows the real color. Apple Home is behind. */
+  const looks = (d: Keyed): Look | null => (playing && hue.colorOf(d.key)) || (d.white != null ? { k: d.white } : lookOf(d));
+  const ask = useRef(() => {});
+  ask.current = () => void hue.peek(view);
+  useEffect(() => {
+    if (!playing) return;
+    const t = setInterval(() => ask.current(), 2000);
+    return () => clearInterval(t);
+  }, [playing]);
 
   const lights = view.devices.filter((d) => d.brightness != null || d.hue != null || d.temp != null);
   const many = lights.length > 1;
@@ -41,13 +52,11 @@ export default function ColorPanel({ view, go, onClose }: { view: TileView; go: 
   const level = dims.length ? Math.round((lit.length ? lit : dims).reduce((n, d) => n + d.brightness!, 0) / (lit.length || dims.length)) : null;
   const accent = (COLORS[view.tile.color] ?? COLORS.orange).color;
 
-  const canPlay = hue.canPlay(view);
-  const playing = canPlay && hue.playing(view);
   const save = (patch: Parameters<typeof patchTile>[2]) => edit((l) => patchTile(l, view.tile.id, patch));
 
   /** Changes made by hand end the fade. */
   const set = (changes: LookChange[], final: boolean) => {
-    if (final && playing) hue.touched(view);
+    if (playing) hue.touched(changes.map((c) => c.d.key));
     paintLights(changes, final);
   };
 

@@ -1,10 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 import Native from '../modules/den-home';
-import { lookOf, shuffleHues } from './color';
+import { lookOf, matchingHues, shuffleHues, varied } from './color';
 import { useDen } from './den';
-import { groupFor, type HueHome, isHue, matchLights, playScene, readHome, SCENE } from './hue';
+import { fullName, groupFor, type HueHome, isHue, matchLights, playScene, readHome, refreshLights, SCENE, sceneRuns } from './hue';
 import type { TileView } from './layout';
+import type { Look } from './types';
 
 /** Kept in this device's Keychain, never in iCloud or on GitHub. */
 type Link = { host: string; id: string; key: string };
@@ -23,14 +24,18 @@ type Ctx = {
   stopConnecting: () => void;
   forget: () => void;
   reload: () => Promise<void>;
-  /** Can this folder fade? Every color light in it has to be a Hue. */
+  /** Can this folder fade? Every color light in it that answers has to be a Hue (or could be one, until the bridge is connected). */
   canPlay: (v: TileView) => boolean;
   playing: (v: TileView) => boolean;
   /** `hues` = a new set to start from (Shuffle). Resolves false when it didn't start. */
   play: (v: TileView, speed: number, hues?: number[]) => Promise<boolean>;
   pause: (v: TileView) => Promise<void>;
-  /** A light got a color by hand, which ends the fade on it. */
-  touched: (v: TileView) => void;
+  /** These lights got a color by hand, which ends the fade on them. */
+  touched: (keys: string[]) => void;
+  /** Asks the bridge again: is it still fading, and what colors are they now? */
+  peek: (v: TileView) => Promise<void>;
+  /** The color a fading light shows right now. null = not fading. */
+  colorOf: (key: string) => Look | null;
 };
 
 const HueContext = createContext<Ctx | null>(null);
@@ -64,7 +69,12 @@ async function findBridges(): Promise<{ host: string; id: string }[]> {
   }
 }
 
-const colorLights = (v: TileView) => v.devices.filter((d) => d.hue != null);
+/** The color lights that answer, or all of them when none do. A dead bulb shouldn't stop the others. */
+const colorLights = (v: TileView) => {
+  const all = v.devices.filter((d) => d.hue != null);
+  const up = all.filter((d) => d.reachable);
+  return up.length ? up : all;
+};
 
 export function HueProvider({ children }: { children: React.ReactNode }) {
   const { ready, byKey, local, say } = useDen();
@@ -187,7 +197,7 @@ export function HueProvider({ children }: { children: React.ReactNode }) {
 
   const match = useMemo(() => (home ? matchLights([...byKey.values()], home, local.hueMap) : {}), [home, byKey, local.hueMap]);
 
-  const canPlay = useCallback((v: TileView) => v.tile.folder && colorLights(v).length > 1 && colorLights(v).every(isHue), []);
+  const canPlay = useCallback((v: TileView) => v.tile.folder && colorLights(v).length > 1 && colorLights(v).every((d) => !!match[d.key] || isHue(d) || (!home && !d.maker)), [match, home]);
   const idsOf = useCallback((v: TileView) => colorLights(v).filter((d) => d.reachable).map((d) => ({ d, id: match[d.key] })), [match]);
   const playing = useCallback(
     (v: TileView) => {
@@ -204,20 +214,68 @@ export function HueProvider({ children }: { children: React.ReactNode }) {
     [keep],
   );
 
+  const colorOf = useCallback(
+    (key: string): Look | null => {
+      const l = home?.lights.find((x) => x.id === match[key]);
+      return l?.playing ? l.hs : null;
+    },
+    [home, match],
+  );
+
+  /** The scene Den plays on these lights, if it made one. */
+  const sceneOf = useCallback((ids: string[]) => {
+    const h = homeRef.current;
+    const group = h ? groupFor(h, ids) : undefined;
+    return h?.scenes.find((s) => s.group === group?.id && s.name === SCENE)?.id;
+  }, []);
+  /** Goes up with every Play, Pause or color by hand. */
+  const turnNo = useRef(0);
+  /** Asks the bridge what these are really doing. Resolves true when any of them fades. */
+  const look = useCallback(
+    async (ids: string[], turn = turnNo.current) => {
+      const scene = sceneOf(ids);
+      const [lights, one] = await Promise.all([ask('GET', '/light'), scene ? ask('GET', `/scene/${scene}`).catch(() => []) : []]);
+      // You changed something while it was asking: this answer is old.
+      if (!homeRef.current || turn !== turnNo.current) return false;
+      const next = refreshLights(homeRef.current, lights, sceneRuns(one[0]) ? ids : []);
+      keep(next);
+      return next.lights.some((l) => ids.includes(l.id) && l.playing);
+    },
+    [ask, keep, sceneOf],
+  );
+  const asking = useRef(false);
+  const peek = useCallback(
+    async (v: TileView) => {
+      if (asking.current) return;
+      asking.current = true;
+      try {
+        await look(idsOf(v).flatMap((x) => (x.id ? [x.id] : [])));
+      } catch {
+        // Missed one: the next look is 2 seconds away.
+      } finally {
+        asking.current = false;
+      }
+    },
+    [look, idsOf],
+  );
+
   // ---------------- Play ----------------
 
   const play = useCallback(
     async (v: TileView, speed: number, hues?: number[]) => {
+      turnNo.current++;
       try {
         if (!homeRef.current) await reload();
         const lights = idsOf(v);
         const missing = lights.filter((x) => !x.id);
         if (!homeRef.current) throw new Error('Can’t reach your Hue Bridge. Are you on your home Wi-Fi?');
-        if (missing.length) throw new Error(`Den can’t tell which Hue light ${missing[0].d.room} ${missing[0].d.name} is. Pick it in Setup, under Hue Bridge.`);
+        if (missing.length) throw new Error(`Den can’t find ${fullName(missing[0].d)} on your Hue Bridge. Pick it in Setup, under Hue Bridge.`);
         if (lights.length < 2) throw new Error(`${v.name} isn’t responding`);
         // Start from the colors they have now, or a new set if any of them is white.
-        const now = lights.map((x) => (x.d.white != null ? null : lookOf(x.d)));
-        const start = hues ?? (now.every((l) => l && 'h' in l && l.s > 20) ? now.map((l) => (l as { h: number }).h) : shuffleHues(lights.length, Math.random() * 360));
+        const now = lights.map((x) => homeRef.current!.lights.find((l) => l.id === x.id && l.playing)?.hs ?? (x.d.white != null ? null : lookOf(x.d)));
+        const mine = now.flatMap((l) => (l && 'h' in l && l.s > 20 ? [l.h] : []));
+        // All about the same color: they'd fade together, so keep the first and match the rest to it.
+        const start = hues ?? (mine.length < lights.length ? shuffleHues(lights.length, Math.random() * 360) : varied(mine) ? mine : matchingHues(lights.length, mine[0]));
         const ids = lights.map((x) => x.id);
         const body = playScene(lights.map((x, i) => ({ id: x.id, hue: start[i], level: x.d.brightness ?? 100 })), speed);
 
@@ -236,19 +294,24 @@ export function HueProvider({ children }: { children: React.ReactNode }) {
         }
         await ask('PUT', `/scene/${scene}`, { recall: { action: 'dynamic_palette' } });
         await reload();
-        mark(ids, true);
-        return true;
+        // Only call it playing once the bridge says so. It can take a moment.
+        for (let i = 0; i < 5; i++) {
+          if (await look(ids)) return true;
+          await wait(700);
+        }
+        throw new Error('Your Hue Bridge didn’t start the fade. Try Play again.');
       } catch (e: any) {
         say(String(e?.message ?? e));
         return false;
       }
     },
-    [ask, idsOf, mark, reload, say],
+    [ask, idsOf, look, reload, say],
   );
 
   const pause = useCallback(
     async (v: TileView) => {
       const lights = idsOf(v).filter((x) => x.id);
+      turnNo.current++;
       mark(lights.map((x) => x.id), false);
       try {
         // Giving each light the color it's on right now ends the fade there.
@@ -264,8 +327,14 @@ export function HueProvider({ children }: { children: React.ReactNode }) {
     [ask, idsOf, mark, say],
   );
 
-  const touched = useCallback((v: TileView) => mark(idsOf(v).map((x) => x.id), false), [idsOf, mark]);
+  const touched = useCallback(
+    (keys: string[]) => {
+      turnNo.current++;
+      mark(keys.map((k) => match[k]).filter(Boolean), false);
+    },
+    [match, mark],
+  );
 
-  const value: Ctx = { linked: !!link, host: link?.host ?? '', home, problem, match, connect, stopConnecting, forget, reload, canPlay, playing, play, pause, touched };
+  const value: Ctx = { linked: !!link, host: link?.host ?? '', home, problem, match, connect, stopConnecting, forget, reload, canPlay, playing, play, pause, touched, peek, colorOf };
   return <HueContext.Provider value={value}>{children}</HueContext.Provider>;
 }

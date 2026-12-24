@@ -1,9 +1,10 @@
+import { toXY } from './color';
 import type { HomeDevice, Snapshot } from './types';
 
 /** Brian's home as of Dec 23, for tests and for looking at the app in a browser. */
 let n = 0;
 const PLAIN = { hue: null, sat: null, temp: null, tempMin: null, tempMax: null, maker: 'TP-Link', names: [] as string[] };
-const d = (room: string, name: string, kind: 'light' | 'outlet', on: boolean, reachable = true, brightness: number | null = kind === 'light' ? 40 : null): HomeDevice => ({ id: `demo-${n++}`, name, room, kind, lamp: false, reachable, on, brightness, ...PLAIN, ...(kind === 'light' ? { hue: 28, sat: 65, temp: 370, tempMin: 153, tempMax: 500, maker: /LIFX/.test(room) ? 'LIFX' : /Bedroom|TV/.test(room) ? 'Govee' : 'Signify Netherlands B.V.' } : {}) });
+const d = (room: string, name: string, kind: 'light' | 'outlet', on: boolean, reachable = true, brightness: number | null = kind === 'light' ? 40 : null): HomeDevice => ({ id: `demo-${n++}`, name, room, kind, lamp: false, reachable, on, brightness, ...PLAIN, ...(kind === 'light' ? { hue: 28, sat: 65, temp: 370, tempMin: 153, tempMax: 500, maker: /Shelf/.test(room) ? '' : /TV/.test(room) ? 'WiZ (Signify)' : /LIFX/.test(room) ? 'LIFX' : /Bedroom/.test(room) ? 'Govee' : 'Signify Netherlands B.V.' } : {}) });
 
 export const DEMO: Snapshot = {
   status: 'ready',
@@ -59,6 +60,8 @@ export function demoBridge(method: string, path: string, body: string): { status
     bridge.push(made);
     return ok([{ rid: made.id, rtype: type }]);
   }
+  // A fading light is a different color every time you look.
+  if (type === 'light' && method === 'GET') bridge.forEach((x, i) => x.type === 'light' && x.dynamics.status !== 'none' && (x.color = { xy: toXY((Date.now() / 60 + i * 97) % 360, 100) }));
   if (!id) return ok(bridge.filter((x) => x.type === type));
   const r = bridge.find((x) => x.id === id);
   if (!r) return { status: 404, text: '{"errors":[{"description":"Not Found"}]}' };

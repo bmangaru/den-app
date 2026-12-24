@@ -5,7 +5,7 @@ import type { Go } from '../../App';
 import { clock, offTime } from '../charging';
 import { useDen } from '../den';
 import * as haptic from '../haptics';
-import { moveTile, patchTile, type TileView, viewSection } from '../layout';
+import { patchTile, type TileView } from '../layout';
 import { C } from '../theme';
 import { Card, Divider, SectionLabel } from './ui';
 
@@ -16,35 +16,12 @@ const TIMES = [
   { mins: 120, big: '2', unit: 'hours' },
 ];
 
-/** What holding a tile opens: its off timer first, then where it sits, then the tile itself. */
+/** What holding a tile opens: its off timer first, then the tile itself. */
 export default function TileMenu({ view, go, onClose }: { view: TileView; go: Go; onClose: () => void }) {
-  const { layout, byKey, edit, say, offAt, turnOffAt, cancelOff, timing } = useDen();
+  const { edit, say, offAt, turnOffAt, cancelOff, timing } = useDen();
   const { section, tile } = view;
-  const ids = viewSection(layout, section, byKey).map((v) => v.tile.id);
-  const at = ids.indexOf(tile.id);
   const off = offAt(view);
   const busy = timing === tile.id;
-
-  const side = (by: 1 | -1) => {
-    const ok = by < 0 ? at > 0 : at >= 0 && at < ids.length - 1;
-    return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={by < 0 ? 'Move left' : 'Move right'}
-        accessibilityState={{ disabled: !ok }}
-        disabled={!ok}
-        onPress={() => {
-          haptic.tap();
-          edit((l) => moveTile(l, section, tile.id, by, ids));
-        }}
-        style={({ pressed }) => [st.side, { opacity: !ok ? 0.35 : pressed ? 0.7 : 1 }]}
-      >
-        {by < 0 ? <Ionicons name="chevron-back" size={20} color={C.text} /> : null}
-        <Text style={st.text}>{by < 0 ? 'Left' : 'Right'}</Text>
-        {by > 0 ? <Ionicons name="chevron-forward" size={20} color={C.text} /> : null}
-      </Pressable>
-    );
-  };
 
   return (
     <View style={{ gap: 20 }}>
@@ -86,16 +63,13 @@ export default function TileMenu({ view, go, onClose }: { view: TileView; go: Go
       ) : null}
 
       <View style={{ gap: 10 }}>
-        <SectionLabel>Move</SectionLabel>
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          {side(-1)}
-          {side(1)}
-        </View>
-      </View>
-
-      <View style={{ gap: 10 }}>
         <SectionLabel>Tile</SectionLabel>
         <Card>
+          <Pressable accessibilityRole="button" onPress={() => go.move(tile.id)} style={st.row}>
+            <Ionicons name="move-outline" size={20} color={C.text} />
+            <Text style={st.text}>Move</Text>
+          </Pressable>
+          <Divider />
           <Pressable accessibilityRole="button" onPress={() => go.page({ name: 'tile', id: tile.id, section })} style={st.row}>
             <Ionicons name="pencil-outline" size={20} color={C.text} />
             <Text style={st.text}>{tile.folder ? `Edit name, icon and ${section}` : 'Edit name and icon'}</Text>
@@ -129,6 +103,5 @@ const st = StyleSheet.create({
   off: { flex: 1, color: C.orange, fontSize: 18, fontWeight: '700', fontVariant: ['tabular-nums'] },
   more: { height: 48, borderRadius: 12, backgroundColor: C.orange, paddingHorizontal: 14, justifyContent: 'center' },
   cancel: { height: 48, paddingHorizontal: 10, justifyContent: 'center' },
-  side: { flex: 1, height: 54, borderRadius: 16, backgroundColor: C.card, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 14, height: 54, paddingHorizontal: 16 },
 });

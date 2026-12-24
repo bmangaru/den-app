@@ -7,7 +7,7 @@ import { Group, Row } from '../components/SettingsList';
 import { Button, Card } from '../components/ui';
 import { useDen } from '../den';
 import * as haptic from '../haptics';
-import { isHue } from '../hue';
+import { fullName, isHue } from '../hue';
 import { useHue } from '../hueLink';
 import { openMenu } from '../menu';
 import { C } from '../theme';
@@ -35,7 +35,10 @@ export default function HueScreen({ go }: { go: Go }) {
     if (Platform.OS === 'ios') Alert.prompt('Hue Bridge address', 'It’s in the Hue app under Settings, on your bridge. It looks like 192.168.1.20', (text) => text.trim() && start(text), 'plain-text', '', 'decimal-pad');
   };
 
-  const mine = [...byKey.values()].filter((d) => isHue(d) || match[d.key]);
+  // The ones it found first, by name. The rest are WiZ lights, or a name Den can't place.
+  const mine = [...byKey.values()]
+    .filter((d) => match[d.key] || (d.kind === 'light' && (isHue(d) || !d.maker)))
+    .sort((a, b) => Number(!match[a.key]) - Number(!match[b.key]) || fullName(a).localeCompare(fullName(b)));
   const nameOf = (id?: string) => home?.lights.find((l) => l.id === id)?.name;
   const pick = (key: string, title: string) =>
     openMenu(
@@ -80,14 +83,14 @@ export default function HueScreen({ go }: { go: Go }) {
             <Row icon="color-palette-outline" color={C.purple} bg={C.purpleDeep} title={problem ? 'Not answering' : 'Connected'} sub={host} value={problem ? 'Try again' : undefined} onPress={problem ? reload : undefined} />
           </Group>
           {home ? (
-            <Group label="WHICH LIGHT IS WHICH" note="Den matches these by name. If one is wrong, tap it and pick the right light. Play needs every light in the folder.">
+            <Group label="WHICH LIGHT IS WHICH" note="Den matches these by name. If one is wrong, tap it and pick the right light. Play only works for lights on the bridge.">
               {mine.map((d) => (
                 <Row
                   key={d.key}
-                  title={`${d.room} ${d.name}`.trim()}
-                  sub={nameOf(match[d.key]) ?? 'Not found'}
-                  leading={<Ionicons name={match[d.key] ? 'checkmark-circle' : 'help-circle'} size={24} color={match[d.key] ? C.green : C.orange} />}
-                  onPress={() => pick(d.key, `${d.room} ${d.name}`.trim())}
+                  title={fullName(d)}
+                  sub={nameOf(match[d.key]) ?? 'Not on your bridge'}
+                  leading={<Ionicons name={match[d.key] ? 'checkmark-circle' : 'remove-circle-outline'} size={24} color={match[d.key] ? C.green : '#6B7482'} />}
+                  onPress={() => pick(d.key, fullName(d))}
                 />
               ))}
               {!mine.length ? <Row icon="bulb-outline" title="No Hue lights in Apple Home" /> : null}

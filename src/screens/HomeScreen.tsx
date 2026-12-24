@@ -15,7 +15,7 @@ import { useDen } from '../den';
 import * as haptic from '../haptics';
 import { useHue } from '../hueLink';
 import { COLORS } from '../icons';
-import { inAllOff, type TileView, viewSection } from '../layout';
+import { inAllOff, placeTile, type TileView, viewSection } from '../layout';
 import { openMenu } from '../menu';
 import { listEnter, listExit, listLayout } from '../motion';
 import { C } from '../theme';
@@ -24,7 +24,7 @@ import type { Charge, Charger, Section } from '../types';
 const GAP = 8;
 
 /** Everything on one page: what's charging, outlets, lights. Side by side on a wide iPad. */
-export default function HomeScreen({ go, onStarted }: { go: Go; onStarted: (c: Charger, plug: string) => void }) {
+export default function HomeScreen({ go, onStarted, moving, onMoved }: { go: Go; onStarted: (c: Charger, plug: string) => void; /** The tile being moved. */ moving: string | null; onMoved: () => void }) {
   const den = useDen();
   const { snap, layout, byKey } = den;
   const { width } = useWindowDimensions();
@@ -43,8 +43,8 @@ export default function HomeScreen({ go, onStarted }: { go: Go; onStarted: (c: C
     haptic.tick();
   };
   const refreshing = <RefreshControl refreshing={pulling} onRefresh={pull} tintColor={C.sub} />;
-  const { state, at } = den.sync;
-  const line = state === 'busy' ? 'Syncing…' : state === 'done' ? `Synced at ${clock(at)}` : state === 'waiting' ? 'Waiting for your layout from iCloud' : state === 'off' ? 'iCloud is off on this device' : 'Pull down to sync.';
+  const { state, at: synced } = den.sync;
+  const line = state === 'busy' ? 'Syncing…' : state === 'done' ? `Synced at ${clock(synced)}` : state === 'waiting' ? 'Waiting for your layout from iCloud' : state === 'off' ? 'iCloud is off on this device' : 'Pull down to sync.';
   const hint = (
     <Text style={st.hint} accessibilityLiveRegion="polite">
       {line}
@@ -54,6 +54,20 @@ export default function HomeScreen({ go, onStarted }: { go: Go; onStarted: (c: C
   const ready = snap.status === 'ready';
   const outlets = viewSection(layout, 'outlets', byKey);
   const lights = viewSection(layout, 'lights', byKey);
+
+  // Moving a tile: which section it's in, and which tiles are next to it.
+  const section: Section = outlets.some((v) => v.tile.id === moving) ? 'outlets' : 'lights';
+  const row = section === 'outlets' ? outlets : lights;
+  const at = row.findIndex((v) => v.tile.id === moving);
+  const held = moving && at >= 0 ? row[at] : null;
+  const put = (spot: string) => {
+    if (!held || spot === held.tile.id) return;
+    haptic.tick();
+    den.edit((l) => placeTile(l, section, held.tile.id, spot));
+  };
+  const spots = (s: Section) => (held ? { id: held.tile.id, here: s === section, put } : null);
+  const foot = insets.bottom + 24 + (held ? 84 : 0);
+  const bar = held ? <MoveBar name={held.name} prev={row[at - 1]?.tile.id} next={row[at + 1]?.tile.id} put={put} onDone={onMoved} /> : null;
 
   const header = <PageHeader title="Home" onSetup={() => go.page({ name: 'setup' })} />;
   if (!ready)
@@ -75,37 +89,80 @@ export default function HomeScreen({ go, onStarted }: { go: Go; onStarted: (c: C
     const left = 400;
     const right = page - left - 28;
     return (
-      <ScrollView refreshControl={refreshing} contentContainerStyle={{ paddingTop: insets.top + 16, paddingBottom: insets.bottom + 24, paddingHorizontal: edge, gap: 24 }}>
-        {header}
-        <View style={{ flexDirection: 'row', gap: 28, alignItems: 'flex-start' }}>
-          <View style={{ width: left, gap: 20 }}>
-            {top}
-            <View style={{ gap: GAP }}>
-              <SectionLabel>Charge</SectionLabel>
-              <Card style={{ padding: 20, overflow: 'hidden' }}>
-                <ChargePanel go={go} onStarted={onStarted} tileColor="#20262F" inline />
-              </Card>
+      <View style={{ flex: 1 }}>
+        <ScrollView refreshControl={refreshing} contentContainerStyle={{ paddingTop: insets.top + 16, paddingBottom: foot, paddingHorizontal: edge, gap: 24 }}>
+          {header}
+          <View style={{ flexDirection: 'row', gap: 28, alignItems: 'flex-start' }}>
+            <View style={{ width: left, gap: 20 }}>
+              {top}
+              <View style={{ gap: GAP }}>
+                <SectionLabel>Charge</SectionLabel>
+                <Card style={{ padding: 20, overflow: 'hidden' }}>
+                  <ChargePanel go={go} onStarted={onStarted} tileColor="#20262F" inline />
+                </Card>
+              </View>
+            </View>
+            <View style={{ flex: 1, gap: 24 }}>
+              <Tiles section="lights" views={lights} width={right} columns={3} gap={14} cards go={go} spots={spots('lights')} />
+              <Tiles section="outlets" views={outlets} width={right} columns={3} gap={14} go={go} spots={spots('outlets')} />
             </View>
           </View>
-          <View style={{ flex: 1, gap: 24 }}>
-            <Tiles section="lights" views={lights} width={right} columns={3} gap={14} cards go={go} />
-            <Tiles section="outlets" views={outlets} width={right} columns={3} gap={14} go={go} />
-          </View>
-        </View>
-        {hint}
-      </ScrollView>
+          {hint}
+        </ScrollView>
+        {bar}
+      </View>
     );
   }
 
   const columns = page > 560 ? 3 : 2;
   return (
-    <ScrollView refreshControl={refreshing} contentContainerStyle={{ paddingTop: insets.top + 8, paddingBottom: insets.bottom + 24, gap: 16, width: page, alignSelf: 'center' }}>
-      {header}
-      {top}
-      <Tiles section="outlets" views={outlets} width={page} columns={columns} gap={GAP} go={go} />
-      <Tiles section="lights" views={lights} width={page} columns={columns} gap={GAP} go={go} />
-      {hint}
-    </ScrollView>
+    <View style={{ flex: 1 }}>
+      <ScrollView refreshControl={refreshing} contentContainerStyle={{ paddingTop: insets.top + 8, paddingBottom: foot, gap: 16, width: page, alignSelf: 'center' }}>
+        {header}
+        {top}
+        <Tiles section="outlets" views={outlets} width={page} columns={columns} gap={GAP} go={go} spots={spots('outlets')} />
+        <Tiles section="lights" views={lights} width={page} columns={columns} gap={GAP} go={go} spots={spots('lights')} />
+        {hint}
+      </ScrollView>
+      {bar}
+    </View>
+  );
+}
+
+/** Set while a tile is being moved. here = it's in this section, so a tap puts it there. */
+type Spots = { id: string; here: boolean; put: (spot: string) => void } | null;
+
+/** Sits at the bottom while you move a tile, so the page stays in view. */
+function MoveBar({ name, prev, next, put, onDone }: { name: string; prev?: string; next?: string; put: (spot: string) => void; onDone: () => void }) {
+  const insets = useSafeAreaInsets();
+  const arrow = (to: string | undefined, icon: 'chevron-back' | 'chevron-forward', label: string) => (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: !to }} disabled={!to} onPress={() => to && put(to)} style={({ pressed }) => [st.arrow, { opacity: !to ? 0.35 : pressed ? 0.7 : 1 }]}>
+      <Ionicons name={icon} size={22} color={C.text} />
+    </Pressable>
+  );
+  return (
+    <Animated.View entering={listEnter} exiting={listExit} pointerEvents="box-none" style={{ position: 'absolute', left: 12, right: 12, bottom: insets.bottom + 12, alignItems: 'center' }}>
+      <View style={st.moveBar}>
+        <View style={{ flex: 1 }}>
+          <Text style={st.name} numberOfLines={1}>
+            {name}
+          </Text>
+          <Text style={[st.sub, { color: C.faint }]}>Tap where it goes</Text>
+        </View>
+        {arrow(prev, 'chevron-back', 'Move left')}
+        {arrow(next, 'chevron-forward', 'Move right')}
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            haptic.success();
+            onDone();
+          }}
+          style={({ pressed }) => [st.moveDone, pressed && { opacity: 0.8 }]}
+        >
+          <Text style={{ color: C.bg, fontSize: 16, fontWeight: '700' }}>Done</Text>
+        </Pressable>
+      </View>
+    </Animated.View>
   );
 }
 
@@ -234,7 +291,7 @@ function ChargeRow({ c, onPress }: { c: Charge; onPress: () => void }) {
   );
 }
 
-function Tiles({ section, views, width, columns, gap, cards = false, go }: { section: Section; views: TileView[]; width: number; columns: number; gap: number; cards?: boolean; go: Go }) {
+function Tiles({ section, views, width, columns, gap, cards = false, go, spots }: { spots: Spots; section: Section; views: TileView[]; width: number; columns: number; gap: number; cards?: boolean; go: Go }) {
   const { toggle, allOff } = useDen();
   const w = Math.floor((width - gap * (columns - 1)) / columns);
   const lit = section === 'lights' ? views.filter((v) => v.on) : [];
@@ -257,7 +314,7 @@ function Tiles({ section, views, width, columns, gap, cards = false, go }: { sec
         </Pressable>
       </View>
       {easy.length ? (
-        <Animated.View entering={listEnter} exiting={listExit} style={st.allRow}>
+        <Animated.View entering={listEnter} exiting={listExit} pointerEvents={spots ? 'none' : 'auto'} style={st.allRow}>
           <Text style={st.name}>{`${lit.length} ${lit.length === 1 ? 'light' : 'lights'} on`}</Text>
           <Pressable accessibilityRole="button" accessibilityLabel="Turn all lights off" onPress={() => allOff(easy)} style={({ pressed }) => [st.allOff, pressed && { opacity: 0.8 }]}>
             <Ionicons name="power" size={19} color={C.bg} />
@@ -269,13 +326,17 @@ function Tiles({ section, views, width, columns, gap, cards = false, go }: { sec
       <Animated.View layout={listLayout} style={{ flexDirection: 'row', flexWrap: 'wrap', gap }}>
         {views.map((v) => (
           <Animated.View key={v.tile.id} layout={listLayout} entering={listEnter} exiting={listExit} style={{ width: w }}>
-            {cards ? (
-              <LightCard v={v} onOpen={() => open(v)} onHold={() => hold(v)} />
-            ) : v.adjust ? (
-              <OpenTile v={v} onOpen={() => open(v)} onPower={() => toggle(v)} onHold={() => hold(v)} />
-            ) : (
-              <SwitchTile v={v} onPress={() => toggle(v)} onHold={() => hold(v)} />
-            )}
+            <View pointerEvents={spots ? 'none' : 'auto'} style={{ opacity: !spots || spots.id === v.tile.id ? 1 : spots.here ? 0.75 : 0.3 }}>
+              {cards ? (
+                <LightCard v={v} onOpen={() => open(v)} onHold={() => hold(v)} />
+              ) : v.adjust ? (
+                <OpenTile v={v} onOpen={() => open(v)} onPower={() => toggle(v)} onHold={() => hold(v)} />
+              ) : (
+                <SwitchTile v={v} onPress={() => toggle(v)} onHold={() => hold(v)} />
+              )}
+            </View>
+            {spots?.here ? <Pressable accessibilityRole="button" accessibilityLabel={spots.id === v.tile.id ? `Moving ${v.name}` : `Put it where ${v.name} is`} onPress={() => spots.put(v.tile.id)} style={StyleSheet.absoluteFill} /> : null}
+            {spots?.id === v.tile.id ? <View pointerEvents="none" style={st.outline} /> : null}
           </Animated.View>
         ))}
       </Animated.View>
@@ -396,6 +457,10 @@ const st = StyleSheet.create({
   fill: { height: 24, backgroundColor: C.green, justifyContent: 'center' },
   inBar: { position: 'absolute', fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
   mark: { position: 'absolute', top: 0, bottom: 0, width: 2, backgroundColor: C.text },
+  outline: { position: 'absolute', top: -4, left: -4, right: -4, bottom: -4, borderRadius: 22, borderWidth: 3, borderColor: C.blue },
+  moveBar: { width: '100%', maxWidth: 520, borderRadius: 20, backgroundColor: '#2A313B', paddingVertical: 10, paddingLeft: 16, paddingRight: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  arrow: { width: 48, height: 48, borderRadius: 14, backgroundColor: '#3A424E', alignItems: 'center', justifyContent: 'center' },
+  moveDone: { height: 48, borderRadius: 14, backgroundColor: C.blue, paddingHorizontal: 18, justifyContent: 'center' },
   hint: { color: '#6B7482', fontSize: 12, textAlign: 'center' },
   allRow: { height: 60, borderRadius: 18, backgroundColor: C.card, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 16, paddingRight: 8 },
   allOff: { height: 44, borderRadius: 14, backgroundColor: C.orange, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', gap: 8 },

@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEMO } from '../src/demo.ts';
 import { matchKeys } from '../src/keys.ts';
-import { canAdjust, chargePlugs, DEFAULT_CHARGERS, deleteFolder, healLayout, inAllOff, moveTile, patchTile, readLayout, saveFolder, seedLayout, viewSection, viewTile, waitsForCloud, withNewDevices } from '../src/layout.ts';
+import { canAdjust, chargePlugs, DEFAULT_CHARGERS, deleteFolder, healLayout, inAllOff, patchTile, placeTile, readLayout, saveFolder, seedLayout, viewSection, viewTile, waitsForCloud, withNewDevices } from '../src/layout.ts';
 import { press, startTyping } from '../src/numpad.ts';
 import { chargeFromTimer, duration, levelNow, minutesFor, offTime, settleCharges, settleSleep, shouldAskSleep, timerName } from '../src/charging.ts';
-import { hsOfKelvin, hueGap, lookOf, mired, paint, sameLook, shuffleHues, toXY, whitesFor } from '../src/color.ts';
-import { groupFor, hueSpeed, isHue, matchLights, paletteHues, playScene, readHome } from '../src/hue.ts';
+import { fromXY, hsOfKelvin, hueGap, lookOf, matchingHues, mired, paint, sameLook, shuffleHues, toXY, varied, whitesFor } from '../src/color.ts';
+import { fullName, groupFor, hueSpeed, isHue, matchLights, paletteHues, playScene, readHome, refreshLights, sceneRuns } from '../src/hue.ts';
 import { addPoint, learn, NO_RATES, reachAt } from '../src/learn.ts';
 import { demoBridge } from '../src/demo.ts';
 import { widgetData } from '../src/widget.ts';
@@ -81,13 +81,20 @@ test('new devices get a tile, known ones do not', () => {
   assert.equal(withNewDevices(l, [...devices, extra]).lights.length, l.lights.length + 1);
 });
 
-test('moving skips hidden tiles and stops at the ends', () => {
+test('moving: a tile lands on the spot you tap, past hidden ones, and nothing gets lost', () => {
   const l = seedLayout(devices);
-  const shown = viewSection(l, 'lights', byKey).map((v) => v.tile.id);
-  const moved = moveTile(l, 'lights', shown[2], 1, shown);
-  const after = viewSection(moved, 'lights', byKey).map((v) => v.tile.id);
-  assert.equal(after[3], shown[2]);
-  assert.equal(moveTile(l, 'lights', shown[0], -1, shown), l);
+  l.lights.splice(2, 0, { ...l.lights[0], id: 'ghost', hidden: true });
+  const ids = (x: typeof l) => viewSection(x, 'lights', byKey).map((v) => v.tile.id);
+  const shown = ids(l);
+  for (const from of shown)
+    for (const spot of shown) {
+      const after = ids(placeTile(l, 'lights', from, spot));
+      assert.equal(after.indexOf(from), shown.indexOf(spot));
+      assert.deepEqual([...after].sort(), [...shown].sort());
+      // Everything else keeps its order.
+      assert.deepEqual(after.filter((x) => x !== from), shown.filter((x) => x !== from));
+    }
+  assert.equal(placeTile(l, 'lights', shown[0], 'nope'), l);
 });
 
 test('layout survives saving, and junk is refused', () => {
@@ -246,11 +253,13 @@ test('Play: red fades to orange while its opposite fades to blue', () => {
   assert.deepEqual(paletteHues([0, 180]), [0, 180, 35, 215]);
   assert.ok(paletteHues([0, 40, 80, 120, 160, 200, 240]).length <= 9);
   const body = playScene([{ id: 'a', hue: 0, level: 80 }, { id: 'b', hue: 180, level: 40 }], 4);
-  assert.equal(body.speed, 0.4);
+  assert.equal(body.speed, 0.625);
   assert.equal(body.palette.color.length, 4);
   assert.equal(body.actions[1].target.rid, 'b');
-  assert.equal(hueSpeed(10), 1);
-  assert.ok(hueSpeed(1) > 0);
+  // Brian: 0.6 is too slow, 0.7 too fast.
+  assert.equal(hueSpeed(5), 0.64);
+  assert.ok(hueSpeed(1) < 0.6 && hueSpeed(10) > 0.7 && hueSpeed(10) < 0.75);
+  for (let n = 1; n < 10; n++) assert.ok(hueSpeed(n + 1) > hueSpeed(n));
 });
 
 test('the bridge: finds every Hue light, and leaves the others out', () => {
@@ -309,10 +318,12 @@ test('scenes and speed survive iCloud, and layouts from 1.0.0 still open', () =>
   const scene = { id: 's', lights: { 'desk/left': { look: { h: 200, s: 100 }, level: 40 } } };
   const saved = { ...l, lights: l.lights.map((t) => (t.name === 'Desk' ? { ...t, scenes: [scene], speed: 9, allOff: false } : t)) };
   assert.deepEqual(readLayout(JSON.parse(JSON.stringify(saved))), saved);
+  // Speeds from before the slow slider start over in the middle.
+  assert.equal(readLayout({ ...copy(saved), pace: undefined })!.lights.find((t) => t.name === 'Desk')!.speed, 5);
   const old = { ...l, lights: l.lights.map(({ scenes, speed, allOff, ...t }) => t) };
   const read = readLayout(JSON.parse(JSON.stringify(old)))!;
   assert.deepEqual(read.lights[0].scenes, []);
-  assert.equal(read.lights[0].speed, 4);
+  assert.equal(read.lights[0].speed, 5);
   assert.equal(read.lights[0].allOff, null);
 });
 
@@ -417,4 +428,42 @@ test('number pad', () => {
   assert.equal(go(null, '05'), 5);
   assert.equal(go(null, '27+3'), 3);
   assert.equal(go(null, '91'), 91);
+});
+
+test('Brian’s real bridge: finds Shelf and Roof Left V2 without a maker, and leaves out WiZ and the dead bulb', () => {
+  const l = (id: string, name: string) => ({ id, name, room: 'Basement', color: true, playing: false, hs: null });
+  const home = { groups: [], scenes: [], lights: [l('1', 'Shelf Right'), l('2', 'Desk Right'), l('3', 'Shelf Left'), l('4', 'DEFECTIVE (Roof Left)'), l('5', 'Roof Left V2'), l('6', 'Roof Right'), l('7', 'Desk Middle'), l('8', 'Desk Left')] };
+  const d = (room: string, name: string, maker: string) => ({ ...byKey.get('desk/left')!, room, name, maker, names: [name], id: name, key: `${room}/${name}`.toLowerCase() });
+  const hue = 'Signify Netherlands B.V.';
+  const mine = [d('Roof', 'Roof Right', hue), d('Desk', 'Desk Right', hue), d('Desk', 'Desk Middle', hue), d('Desk', 'Desk Left', hue), d('Shelf', 'Shelf Right', ''), d('Shelf', 'Left', ''), d('LIFX Bulbs', 'Roof Left V2', ''), d('LIFX Bulbs', 'Left', 'LIFX'), d('Bedroom', 'Light Pole', 'Govee'), d('Downstairs TV', 'Philips Gradient Bars', hue)];
+  assert.deepEqual(matchLights(mine, home, {}), { 'roof/roof right': '6', 'desk/desk right': '2', 'desk/desk middle': '7', 'desk/desk left': '8', 'shelf/shelf right': '1', 'shelf/left': '3', 'lifx bulbs/roof left v2': '5' });
+  assert.deepEqual(mine.map(fullName).slice(0, 6), ['Roof Right', 'Desk Right', 'Desk Middle', 'Desk Left', 'Shelf Right', 'Shelf Left']);
+  assert.equal(fullName(mine[9]), 'Downstairs TV Philips Gradient Bars');
+});
+
+test('Play never starts with one color for every light', () => {
+  assert.ok(!varied([160, 160, 160]) && !varied([350, 20]) && varied([0, 180]) && varied([350, 60, 350]));
+  for (const n of [2, 3, 4, 5]) {
+    const set = matchingHues(n, 160);
+    assert.equal(set[0], 160);
+    assert.equal(new Set(set).size, n);
+    assert.ok(varied(set));
+  }
+  assert.deepEqual(matchingHues(2, 200), [200, 20]);
+});
+
+test('the bridge says what is really playing, and in which color', () => {
+  for (const h of [0, 35, 120, 180, 215, 300]) {
+    const { x, y } = toXY(h, 100);
+    const back = fromXY(x, y);
+    assert.ok(hueGap(back.h, h) < 2 && back.s > 98, `${h} → ${back.h}, ${back.s}`);
+  }
+  assert.ok(fromXY(0.3127, 0.329).s < 12);
+  const home = readHome(JSON.parse(demoBridge('GET', '/clip/v2/resource', '').text).data);
+  const raw = (status: string) => [{ id: 'light-desk-left', dynamics: { status }, color: { xy: toXY(120, 100) } }];
+  const one = refreshLights(home, raw('dynamic_palette'), []).lights.find((l) => l.id === 'light-desk-left')!;
+  assert.ok(one.playing && hueGap(one.hs!.h, 120) < 2);
+  assert.ok(!refreshLights(home, raw('none'), []).lights.some((l) => l.playing));
+  assert.ok(refreshLights(home, raw('none'), ['light-desk-left']).lights.some((l) => l.playing));
+  assert.ok(sceneRuns({ status: { active: 'dynamic_palette' } }) && !sceneRuns({ status: { active: 'static' } }) && !sceneRuns(undefined));
 });

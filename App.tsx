@@ -33,6 +33,8 @@ export type SheetName = { name: 'charge'; device?: string } | { name: 'sleep' } 
 export type Go = {
   page: (p: PageName) => void;
   sheet: (s: SheetName) => void;
+  /** Move a tile around on Home. */
+  move: (tile: string) => void;
   back: () => void;
 };
 
@@ -45,6 +47,7 @@ function Router() {
   const [sheet, setSheet] = useState<SheetName | null>(null);
   // What the sheet shows while it slides away.
   const [shown, setShown] = useState<SheetName | null>(null);
+  const [moving, setMoving] = useState<string | null>(null);
   const nextKey = useRef(1);
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
@@ -69,6 +72,10 @@ function Router() {
           setShown(next);
           setSheet(next);
         }),
+      move: (tile) => {
+        setSheet(null);
+        setMoving(tile);
+      },
       back: () => {
         const top = pagesRef.current[pagesRef.current.length - 1];
         if (top) setClosing((c) => c ?? top.key);
@@ -85,6 +92,7 @@ function Router() {
       const [where, query = ''] = url.replace(/^den:\/\/\/?/, '').split('?');
       const device = /(?:^|&)device=([^&]*)/.exec(query)?.[1];
       setPages([]);
+      setMoving(null);
       if (where.startsWith('sleep')) go.sheet({ name: 'sleep' });
       else if (where.startsWith('charge')) go.sheet({ name: 'charge', device: device ? decodeURIComponent(device) : undefined });
     },
@@ -131,7 +139,7 @@ function Router() {
 
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
-      <HomeScreen go={go} onStarted={onStarted} />
+      <HomeScreen go={go} onStarted={onStarted} moving={moving} onMoved={() => setMoving(null)} />
       {pages.map((e) => (
         <OverlayFrame
           key={e.key}

@@ -99,6 +99,8 @@ export type Layout = {
   savedAt: number;
   /** 1 = charging plugs already got their room's icon and color. */
   looks: number;
+  /** 1 = Play's speeds use the slow slider. */
+  pace: number;
   outlets: Tile[];
   lights: Tile[];
   chargers: Charger[];

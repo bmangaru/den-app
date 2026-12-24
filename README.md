@@ -5,7 +5,7 @@ outlets in Apple Home, turns chargers off on time, and runs a sleep routine.
 
 ## Updating
 
-- **Quick update** (app code only): `npx eas-cli@latest update --channel production --message "Round N"`
+- **Quick update** (app code only): `npx eas-cli@latest update --channel production --environment production --message "Round N"`
 - **Full build** (Swift, a new package, app.json, icons): GitHub › Actions › "iOS build → TestFlight" › Run workflow.
   Raise `version` in app.json first.
 
