@@ -7,15 +7,18 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import Native from './modules/den-home';
 import { shouldAskSleep } from './src/charging';
 import ChargePanel from './src/components/ChargePanel';
-import LightPanel from './src/components/LightPanel';
+import ColorPanel from './src/components/ColorPanel';
 import OverlayFrame from './src/components/Overlay';
 import Sheet from './src/components/Sheet';
 import SleepPanel from './src/components/SleepPanel';
+import TileMenu from './src/components/TileMenu';
 import { DenProvider, useDen } from './src/den';
+import { HueProvider } from './src/hueLink';
 import { findTile, viewTile } from './src/layout';
 import { listEnter, listExit, MOTION } from './src/motion';
 import ChargerEditor from './src/screens/ChargerEditor';
 import HomeScreen from './src/screens/HomeScreen';
+import HueScreen from './src/screens/HueScreen';
 import SetupScreen from './src/screens/SetupScreen';
 import TileEditor from './src/screens/TileEditor';
 import { C } from './src/theme';
@@ -23,9 +26,9 @@ import type { Charger, Section } from './src/types';
 import UpdateGate from './src/UpdateGate';
 
 /** Full pages that slide in from the right. Add new ones here and in renderPage. */
-export type PageName = { name: 'setup' } | { name: 'tile'; id: string | null; section: Section } | { name: 'charger'; id: string | null };
+export type PageName = { name: 'setup' } | { name: 'hue' } | { name: 'tile'; id: string | null; section: Section } | { name: 'charger'; id: string | null };
 /** Sheets that rise from the bottom. */
-export type SheetName = { name: 'charge'; device?: string } | { name: 'sleep' } | { name: 'light'; tile: string };
+export type SheetName = { name: 'charge'; device?: string } | { name: 'sleep' } | { name: 'light'; tile: string } | { name: 'menu'; tile: string };
 
 export type Go = {
   page: (p: PageName) => void;
@@ -123,8 +126,8 @@ function Router() {
   if (!den.ready) return <View style={{ flex: 1, backgroundColor: C.bg }} />;
 
   const close = () => setSheet(null);
-  const lightTile = shown?.name === 'light' ? findTile(den.layout, shown.tile) : null;
-  const light = lightTile ? viewTile(lightTile.tile, lightTile.section, den.byKey) : null;
+  const tile = shown?.name === 'light' || shown?.name === 'menu' ? findTile(den.layout, shown.tile) : null;
+  const view = tile ? viewTile(tile.tile, tile.section, den.byKey) : null;
 
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
@@ -152,7 +155,8 @@ function Router() {
             </>
           ) : null}
           {shown?.name === 'sleep' ? <SleepPanel onClose={close} /> : null}
-          {light ? <LightPanel view={light} onClose={close} /> : null}
+          {view && shown?.name === 'light' ? <ColorPanel key={view.tile.id} view={view} go={go} onClose={close} /> : null}
+          {view && shown?.name === 'menu' ? <TileMenu view={view} go={go} onClose={close} /> : null}
         </SheetBody>
         <NoticeBar />
       </Sheet>
@@ -170,16 +174,34 @@ function SheetBody({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** A short line at the bottom ("Bedroom isn't responding"). Tap to close it. */
+/** A short line at the bottom ("Bedroom isn't responding"), sometimes with Undo. Tap to close it. */
 function NoticeBar() {
   const { notice, clearNotice } = useDen();
   const insets = useSafeAreaInsets();
   if (!notice) return null;
   return (
     <Animated.View key={notice.id} entering={listEnter} exiting={listExit} style={{ position: 'absolute', left: 16, right: 16, bottom: insets.bottom + 16, alignItems: 'center' }}>
-      <Pressable accessibilityRole="alert" onPress={clearNotice} style={{ maxWidth: 520, backgroundColor: '#2A313B', borderRadius: 16, paddingHorizontal: 18, paddingVertical: 14 }}>
-        <Text style={{ color: C.text, fontSize: 15, lineHeight: 20, textAlign: 'center' }}>{notice.text}</Text>
-      </Pressable>
+      {notice.undo ? (
+        <View style={{ width: '100%', maxWidth: 520, height: 56, backgroundColor: '#2A313B', borderRadius: 16, paddingLeft: 18, paddingRight: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text accessibilityRole="alert" style={{ color: C.text, fontSize: 15 }}>
+            {notice.text}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              notice.undo?.();
+              clearNotice();
+            }}
+            style={{ height: 44, paddingHorizontal: 14, justifyContent: 'center' }}
+          >
+            <Text style={{ color: C.blue, fontSize: 15, fontWeight: '700' }}>Undo</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <Pressable accessibilityRole="alert" onPress={clearNotice} style={{ maxWidth: 520, backgroundColor: '#2A313B', borderRadius: 16, paddingHorizontal: 18, paddingVertical: 14 }}>
+          <Text style={{ color: C.text, fontSize: 15, lineHeight: 20, textAlign: 'center' }}>{notice.text}</Text>
+        </Pressable>
+      )}
     </Animated.View>
   );
 }
@@ -188,6 +210,8 @@ function renderPage(page: PageName, go: Go) {
   switch (page.name) {
     case 'setup':
       return <SetupScreen go={go} />;
+    case 'hue':
+      return <HueScreen go={go} />;
     case 'tile':
       return <TileEditor id={page.id} section={page.section} go={go} />;
     case 'charger':
@@ -201,7 +225,9 @@ export default function App() {
       <SafeAreaProvider>
         <UpdateGate>
           <DenProvider>
-            <Router />
+            <HueProvider>
+              <Router />
+            </HueProvider>
           </DenProvider>
         </UpdateGate>
         <StatusBar style="light" />

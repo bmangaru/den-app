@@ -9,7 +9,8 @@ export function baseKey(d: Pick<HomeDevice, 'room' | 'name'>) {
   return `${d.room.trim()}/${d.name.trim()}`.toLowerCase();
 }
 
-export type Keyed = HomeDevice & { key: string };
+/** `white`: the white Den knows it's showing, in kelvin (see WhiteNote in color.ts). */
+export type Keyed = HomeDevice & { key: string; white?: number | null };
 
 export function matchKeys(devices: HomeDevice[], ids: Record<string, string>): { devices: Keyed[]; ids: Record<string, string> } {
   const keyOf = new Map<string, string>();

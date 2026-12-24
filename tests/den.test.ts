@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEMO } from '../src/demo.ts';
 import { matchKeys } from '../src/keys.ts';
-import { chargePlugs, DEFAULT_CHARGERS, deleteFolder, moveTile, readLayout, saveFolder, seedLayout, viewSection, viewTile, withNewDevices } from '../src/layout.ts';
+import { canAdjust, chargePlugs, DEFAULT_CHARGERS, deleteFolder, inAllOff, moveTile, readLayout, saveFolder, seedLayout, viewSection, viewTile, withNewDevices } from '../src/layout.ts';
 import { duration, levelNow, minutesFor, offTime, settleCharges, settleSleep, shouldAskSleep, timerName } from '../src/charging.ts';
+import { hsOfKelvin, hueGap, lookOf, mired, paint, sameLook, shuffleHues, toXY, whitesFor } from '../src/color.ts';
+import { groupFor, hueSpeed, isHue, matchLights, paletteHues, playScene, readHome } from '../src/hue.ts';
+import { addPoint, learn, NO_RATES, reachAt } from '../src/learn.ts';
+import { demoBridge } from '../src/demo.ts';
 import { widgetData } from '../src/widget.ts';
 import { ICONS } from '../src/icons.ts';
-import type { Charge, HomeTimer } from '../src/types.ts';
+import type { Charge, HomeTimer, Rates, Track } from '../src/types.ts';
 
 const { devices } = matchKeys(DEMO.devices, {});
 const byKey = new Map(devices.map((d) => [d.key, d]));
@@ -17,7 +21,7 @@ const MIN = 60_000;
 const charge = (over: Partial<Charge> = {}): Charge => ({ chargerId: 'airpods', name: 'AirPods', icon: 'airpods', color: 'teal', mode: 'level', plug: 'outlets/downstairs charger', startedAt: T0, from: 45, stop: 85, rate: 1, offAt: T0 + 40 * MIN, timer: 'ok', ...over });
 const withPlug = (on: boolean, reachable = true) => new Map([...byKey].map(([k, d]) => [k, k === 'outlets/downstairs charger' ? { ...d, on, reachable } : d]));
 const plugId = byKey.get('outlets/downstairs charger')!.id;
-const timer = (over: Partial<HomeTimer> = {}): HomeTimer => ({ name: 'Den x', deviceId: plugId, fireAt: T0 + 40 * MIN, enabled: true, firedAt: null, ...over });
+const timer = (over: Partial<HomeTimer> = {}): HomeTimer => ({ name: 'Den x', deviceIds: [plugId], fireAt: T0 + 40 * MIN, enabled: true, firedAt: null, ...over });
 
 test('keys: same names in different rooms stay apart, same room and name get numbered', () => {
   assert.equal(new Set(devices.map((d) => d.key)).size, devices.length);
@@ -49,7 +53,7 @@ test('first layout matches the mockup', () => {
 test('tile lines', () => {
   const l = seedLayout(devices);
   const sub = (name: string) => viewSection(l, 'lights', byKey).find((v) => v.name === name)!.sub;
-  assert.equal(sub('Desk'), '3 lights, 40%');
+  assert.equal(sub('Desk'), '40%');
   assert.equal(sub('Roof'), 'No response');
   assert.equal(sub('Outside Light'), 'On');
   assert.equal(sub('Light Pole'), 'Off');
@@ -155,4 +159,158 @@ test('widget', () => {
   assert.equal(w.tiles.length, 3);
   assert.deepEqual(w.charges, [{ id: 'airpods', offAt: T0 + 40 * MIN }]);
   assert.ok(Object.values(ICONS).every((i) => i.sf && i.ion));
+});
+
+// ---------------- Round 2 ----------------
+
+const lightsNow = () => viewSection(seedLayout(devices), 'lights', byKey);
+const light = (name: string) => lightsNow().find((v) => v.name === name)!;
+
+test('each kind of device only gets the controls it really has', () => {
+  // Color lights open; a lamp on a smart outlet is only on or off, even though it sits under Lights.
+  for (const name of ['Desk', 'Shelf', 'TV Gradient', 'Light Pole']) assert.equal(light(name).adjust, true, name);
+  for (const name of ['Outside Light', 'X-max Lights']) {
+    const v = light(name);
+    assert.equal(v.adjust, false, name);
+    assert.deepEqual(v.paints, []);
+    assert.equal(v.level, null);
+    assert.equal(whitesFor(v.devices[0]).length, 0);
+  }
+  // Not answering: nothing to open.
+  assert.equal(light('Roof').adjust, false);
+  // Apple Home calls it an outlet, and shows it as a light.
+  const lamp = { ...byKey.get('outlets/x-max lights')!, name: 'Thing', key: 'x/thing', id: 'thing', lamp: true };
+  assert.equal(seedLayout([...devices, lamp]).lights.some((t) => t.refs[0] === 'x/thing'), true);
+  assert.equal(canAdjust(lamp), false);
+  // Dims, but no color.
+  const dimmer = { ...devices[0], hue: null, sat: null, temp: null };
+  assert.equal(canAdjust(dimmer), true);
+  assert.equal(whitesFor(dimmer).length, 0);
+});
+
+test('All off leaves lights on a smart outlet alone, unless you say so', () => {
+  assert.deepEqual(lightsNow().filter((v) => v.on && inAllOff(v)).map((v) => v.name).sort(), ['Desk', 'Shelf']);
+  assert.equal(inAllOff({ ...light('Outside Light'), tile: { ...light('Outside Light').tile, allOff: true } }), true);
+  assert.equal(inAllOff({ ...light('Desk'), tile: { ...light('Desk').tile, allOff: false } }), false);
+});
+
+test('whites and colors are told apart', () => {
+  const at = (over: object) => ({ hue: 0, sat: 0, temp: 370, ...over });
+  const warm = hsOfKelvin(2700);
+  assert.deepEqual(lookOf(at({ hue: warm.h, sat: warm.s })), { k: 2703 });
+  assert.deepEqual(lookOf(at({ hue: 210, sat: 100 })), { h: 210, s: 100 });
+  // A light that keeps reporting its old color after going white.
+  assert.deepEqual(lookOf(at({ hue: 210, sat: 100 }), { k: 4000, h: 210, s: 100 }), { k: 4000 });
+  assert.deepEqual(lookOf(at({ hue: 90, sat: 100 }), { k: 4000, h: 210, s: 100 }), { h: 90, s: 100 });
+  assert.deepEqual(lookOf({ hue: null, sat: null, temp: 250 }), { k: 4000 });
+  assert.equal(lookOf({ hue: null, sat: null, temp: null }), null);
+  assert.equal(paint({ k: 2700 }), '#FFC27A');
+  assert.match(paint({ h: 210, s: 100 })!, /^#[0-9a-f]{6}$/);
+  assert.ok(sameLook({ h: 359, s: 100 }, { h: 2, s: 97 }));
+  assert.ok(!sameLook({ h: 0, s: 100 }, { k: 2700 }));
+});
+
+test('swatches a light can’t reach are hidden', () => {
+  assert.deepEqual(whitesFor({ ...devices[0], tempMin: 200, tempMax: 370 }).map((w) => w.k), [2700, 3000, 3500, 4000, 5000]);
+  assert.equal(whitesFor({ ...devices[0], temp: null }).length, 6);
+  assert.equal(mired(2700), 370);
+});
+
+test('shuffle always gives a matching set that looks new', () => {
+  for (let i = 0; i < 400; i++) {
+    const two = shuffleHues(2, 100);
+    assert.equal(hueGap(two[0], two[1]), 180);
+    const three = shuffleHues(3, 100);
+    assert.equal(new Set(three).size, 3);
+    assert.ok(Math.max(hueGap(three[0], three[1]), hueGap(three[1], three[2]), hueGap(three[0], three[2])) >= 119);
+    for (const n of [1, 4, 5]) {
+      const set = shuffleHues(n, 100);
+      assert.equal(set.length, n);
+      assert.ok(set.every((h) => h >= 0 && h < 360));
+    }
+    assert.ok(hueGap(shuffleHues(1, 100)[0], 100) >= 49);
+  }
+});
+
+test('colors for the bridge land in the right corners', () => {
+  const red = toXY(0, 100);
+  const green = toXY(120, 100);
+  const blue = toXY(240, 100);
+  assert.ok(red.x > 0.65 && red.y < 0.35);
+  assert.ok(green.y > 0.65);
+  assert.ok(blue.x < 0.2 && blue.y < 0.1);
+});
+
+test('Play: red fades to orange while its opposite fades to blue', () => {
+  assert.deepEqual(paletteHues([0, 180]), [0, 180, 35, 215]);
+  assert.ok(paletteHues([0, 40, 80, 120, 160, 200, 240]).length <= 9);
+  const body = playScene([{ id: 'a', hue: 0, level: 80 }, { id: 'b', hue: 180, level: 40 }], 4);
+  assert.equal(body.speed, 0.4);
+  assert.equal(body.palette.color.length, 4);
+  assert.equal(body.actions[1].target.rid, 'b');
+  assert.equal(hueSpeed(10), 1);
+  assert.ok(hueSpeed(1) > 0);
+});
+
+test('the bridge: finds every Hue light, and leaves the others out', () => {
+  const home = readHome(JSON.parse(demoBridge('GET', '/clip/v2/resource', '').text).data);
+  assert.equal(home.lights.length, 7);
+  const m = matchLights(devices, home, {});
+  assert.equal(m['desk/left'], 'light-desk-left');
+  assert.equal(m['shelf/right'], 'light-shelf-right');
+  assert.equal(m['bedroom/light pole'], undefined);
+  assert.equal(new Set(Object.values(m)).size, Object.values(m).length);
+  assert.equal(groupFor(home, ['light-desk-right', 'light-desk-left', 'light-desk-middle'])?.name, 'Desk');
+  assert.equal(groupFor(home, ['light-desk-left', 'light-desk-middle']), undefined);
+  assert.ok(!isHue(byKey.get('bedroom/light pole')!) && isHue(byKey.get('desk/left')!));
+});
+
+test('the bridge: odd names still work, by room, by the name it was made with, or by hand', () => {
+  const home = readHome(JSON.parse(demoBridge('GET', '/clip/v2/resource', '').text).data);
+  const odd = { ...home, lights: home.lights.map((l, i) => ({ ...l, name: `Hue color lamp ${i + 1}` })) };
+  const byRoom = matchLights(devices, odd, {});
+  assert.deepEqual(['desk/left', 'desk/middle', 'desk/right'].map((k) => byRoom[k]).sort(), ['light-desk-left', 'light-desk-middle', 'light-desk-right']);
+  const roomless = { ...odd, lights: odd.lights.map((l) => ({ ...l, room: '' })) };
+  assert.deepEqual(matchLights(devices, roomless, {}), {});
+  const named = devices.map((d) => (d.key === 'desk/left' ? { ...d, names: ['Hue color lamp 2'] } : d));
+  assert.equal(matchLights(named, roomless, {})['desk/left'], odd.lights[1].id);
+  assert.equal(matchLights(devices, roomless, { 'desk/left': odd.lights[4].id })['desk/left'], odd.lights[4].id);
+});
+
+test('charging speed: Brian’s iPhone on Dec 24 (20% at 1:04, 25% at 1:06, 75% at 1:34, off by 1:51)', () => {
+  const at = (h: number, m: number) => new Date(2026, 11, 24, h, m).getTime();
+  let t: Track = { plug: 'p', startedAt: at(1, 0), base: NO_RATES, points: [] };
+  t = addPoint(t, 20, at(1, 4));
+  assert.equal(reachAt(t, learn(t), 85, at(1, 4)), null);
+  t = addPoint(t, 25, at(1, 6));
+  assert.deepEqual(learn(t), NO_RATES);
+  assert.equal(addPoint(t, 25, at(1, 9)), t);
+  t = addPoint(t, 75, at(1, 34));
+  const eta = reachAt(t, learn(t), 85, at(1, 34))!;
+  assert.ok(eta >= at(1, 38) && eta <= at(1, 50), new Date(eta).toString());
+  // The next night it knows right away.
+  const next = addPoint({ plug: 'p', startedAt: 0, base: learn(t), points: [] }, 40, at(23, 0));
+  const full = reachAt(next, learn(next), 85, at(23, 0))!;
+  assert.ok(full > at(23, 15) && full < at(23, 45));
+});
+
+test('charging speed: never in the past, and one odd charge doesn’t take over', () => {
+  const base: Rates = [0.5, 0.7, 1.2];
+  const slow = [40, 60].reduce((x, level, i) => addPoint(x, level, i * 60 * MIN), { plug: 'p', startedAt: 0, base, points: [] } as Track);
+  const r = learn(slow);
+  assert.ok(r[0]! > 0.5 && r[0]! < 3 && r[2] === 1.2);
+  const t: Track = { plug: 'p', startedAt: 0, base, points: [{ at: 0, level: 84 }] };
+  assert.ok(reachAt(t, base, 85, 60 * MIN)! > 60 * MIN);
+});
+
+test('scenes and speed survive iCloud, and layouts from 1.0.0 still open', () => {
+  const l = seedLayout(devices);
+  const scene = { id: 's', lights: { 'desk/left': { look: { h: 200, s: 100 }, level: 40 } } };
+  const saved = { ...l, lights: l.lights.map((t) => (t.name === 'Desk' ? { ...t, scenes: [scene], speed: 9, allOff: false } : t)) };
+  assert.deepEqual(readLayout(JSON.parse(JSON.stringify(saved))), saved);
+  const old = { ...l, lights: l.lights.map(({ scenes, speed, allOff, ...t }) => t) };
+  const read = readLayout(JSON.parse(JSON.stringify(old)))!;
+  assert.deepEqual(read.lights[0].scenes, []);
+  assert.equal(read.lights[0].speed, 4);
+  assert.equal(read.lights[0].allOff, null);
 });

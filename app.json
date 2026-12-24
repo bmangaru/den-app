@@ -3,7 +3,7 @@
     "name": "Den",
     "slug": "den",
     "scheme": "den",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -15,7 +15,7 @@
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSHomeKitUsageDescription": "Den uses Apple Home to turn your lights and outlets on and off, and to set charging and sleep timers.",
-        "NSBluetoothAlwaysUsageDescription": "Den uses Bluetooth only for the AirPods battery test in Setup.",
+        "NSLocalNetworkUsageDescription": "Den uses your Wi-Fi to talk to your Hue Bridge, so Play can fade your lights.",
         "UISupportedInterfaceOrientations": [
           "UIInterfaceOrientationPortrait"
         ],

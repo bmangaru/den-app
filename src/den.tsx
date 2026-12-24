@@ -3,19 +3,24 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { AppState } from 'react-native';
 import Native, { type Battery } from '../modules/den-home';
 import { minutesFor, offTime, settleCharges, settleSleep, timerName } from './charging';
+import { hsOfKelvin, lookOf, mired, type WhiteNote } from './color';
 import * as haptic from './haptics';
 import { type Keyed, matchKeys } from './keys';
 import { emptyLayout, readLayout, seedLayout, type TileView, withNewDevices } from './layout';
-import type { Charge, Charger, Layout, Local, Snapshot } from './types';
+import { addPoint, learn, NO_RATES, reachAt } from './learn';
+import type { Charge, Charger, Layout, Local, Look, Snapshot } from './types';
 import { widgetData } from './widget';
 
 const LAYOUT_KEY = 'den.layout.v1';
 const LOCAL_KEY = 'den.local.v1';
 const EMPTY: Snapshot = { status: Native ? 'loading' : 'missing', homeName: '', hub: 'none', devices: [], timers: [] };
-const NO_LOCAL: Local = { ids: {}, charges: [], sleep: null, lastLevel: {}, lastPlug: null };
+const NO_LOCAL: Local = { ids: {}, charges: [], sleep: null, lastPlug: null, rates: {}, track: null, hueMap: {} };
 
-type Pending = Record<string, { on?: boolean; brightness?: number; until: number }>;
-type Notice = { id: number; text: string } | null;
+type Patch = { on?: boolean; brightness?: number; hue?: number; sat?: number; white?: number | null };
+type Pending = Record<string, Patch & { until: number }>;
+type Notice = { id: number; text: string; undo?: () => void } | null;
+/** A light and how it should look. level is left alone when it's null. */
+export type LookChange = { d: Keyed; look: Look | null; level: number | null };
 
 type Ctx = {
   ready: boolean;
@@ -33,13 +38,27 @@ type Ctx = {
   local: Local;
   notice: Notice;
   /** A line at the bottom for a few seconds. With a buzz, unless it's just a note. */
-  say: (text: string, note?: boolean) => void;
+  say: (text: string, note?: boolean, undo?: () => void) => void;
   clearNotice: () => void;
   edit: (fn: (l: Layout) => Layout) => void;
   refresh: () => void;
+  /** The pull-down one: finishes when every light and outlet has answered. */
+  pull: () => Promise<void>;
   toggle: (v: TileView) => void;
   /** `final` = the finger lifted. */
   dim: (devices: Keyed[], level: number, final: boolean) => void;
+  /** Colors, whites and brightness for several lights at once. `final` = the finger lifted. */
+  paintLights: (changes: LookChange[], final: boolean) => Promise<void>;
+  allOff: (views: TileView[]) => void;
+  /** When this light's "Turn off in" timer ends, or null. */
+  offAt: (v: TileView) => number | null;
+  /** The tile whose timer is being saved. */
+  timing: string | null;
+  turnOffAt: (v: TileView, at: number) => Promise<void>;
+  cancelOff: (v: TileView) => void;
+  /** About when this iPhone or iPad reaches its stop, or null while Den is learning. */
+  reach: (plug: string, stop: number) => number | null;
+  patchLocal: (fn: (l: Local) => Local) => void;
   startCharge: (c: Charger, plug: string, level: number) => Promise<void>;
   stopCharge: (plug: string) => void;
   startSleep: (mins: number) => Promise<void>;
@@ -73,6 +92,9 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
   const [now, setNow] = useState(Date.now());
   const [notice, setNotice] = useState<Notice>(null);
   const [starting, setStarting] = useState<string | null>(null);
+  const [timing, setTiming] = useState<string | null>(null);
+  /** Lights that Den set to a white, by Apple's id. */
+  const [whites, setWhites] = useState<Record<string, WhiteNote>>({});
 
   // ---------------- Saving ----------------
 
@@ -102,9 +124,9 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
     [setLayout],
   );
 
-  const say = useCallback((text: string, note = false) => {
+  const say = useCallback((text: string, note = false, undo?: () => void) => {
     if (!note) haptic.warn();
-    setNotice({ id: Date.now(), text });
+    setNotice({ id: Date.now(), text, undo });
   }, []);
   const clearNotice = useCallback(() => setNotice(null), []);
   useEffect(() => {
@@ -144,11 +166,12 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
   const readBattery = useCallback(() => {
     Native?.battery().then(setBattery).catch(() => {});
   }, []);
-  const refresh = useCallback(() => {
-    Native?.refresh().catch(() => {});
+  const pull = useCallback(async () => {
     readBattery();
     setNow(Date.now());
+    await Native?.refresh().catch(() => {});
   }, [readBattery]);
+  const refresh = useCallback(() => void pull(), [pull]);
 
   useEffect(() => {
     readBattery();
@@ -184,10 +207,13 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
       new Map(
         matched.devices.map((d) => {
           const p = pending[d.id];
-          return [d.key, p ? { ...d, on: p.on ?? d.on, brightness: p.brightness ?? d.brightness } : d];
+          const at = p ? { ...d, on: p.on ?? d.on, brightness: p.brightness ?? d.brightness, hue: p.hue ?? d.hue, sat: p.sat ?? d.sat } : d;
+          if (p?.white !== undefined) return [d.key, { ...at, white: p.white }];
+          const look = whites[d.id] ? lookOf(at, whites[d.id]) : null;
+          return [d.key, look && 'k' in look ? { ...at, white: look.k } : at];
         }),
       ),
-    [matched, pending],
+    [matched, pending, whites],
   );
 
   // First time ever: sort the home into folders like the mockup.
@@ -214,7 +240,7 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
   // ---------------- Switching ----------------
 
   /** Shows a change right away, while Apple Home catches up. */
-  const expect = useCallback((ids: string[], patch: { on?: boolean; brightness?: number }) => {
+  const expect = useCallback((ids: string[], patch: Patch) => {
     const until = Date.now() + 8000;
     setPending((p) => ({ ...p, ...Object.fromEntries(ids.map((id) => [id, { ...p[id], ...patch, until }])) }));
   }, []);
@@ -243,10 +269,17 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
       patchCharges((c) => c.filter((x) => x.plug !== plug));
       Native?.cancelNotify(`charge:${plug}`);
       const id = localRef.current.ids[plug];
-      if (id) await Native?.clearOffTimer(id).catch(() => {});
+      if (id) await Native?.clearOffTimer([id]).catch(() => {});
     },
     [patchCharges],
   );
+
+  const timersRef = useRef(snap.timers);
+  timersRef.current = snap.timers;
+  /** Deletes any off timer waiting for these. */
+  const dropTimers = useCallback((ids: string[]) => {
+    if (timersRef.current.some((t) => t.firedAt == null && t.deviceIds.some((d) => ids.includes(d)))) Native?.clearOffTimer(ids).catch(() => {});
+  }, []);
 
   const toggle = useCallback(
     (v: TileView) => {
@@ -257,15 +290,13 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
       // Turning a plug off by hand ends its charge; same for the sleep light.
       if (v.on) {
         up.forEach((d) => {
-          if (d.kind === 'outlet') forget(d.key);
-          if (localRef.current.sleep?.light === d.key) {
-            setLocal((l) => ({ ...l, sleep: null }));
-            Native?.clearOffTimer(d.id).catch(() => {});
-          }
+          if (d.kind === 'outlet' && localRef.current.charges.some((c) => c.plug === d.key)) forget(d.key);
+          if (localRef.current.sleep?.light === d.key) setLocal((l) => ({ ...l, sleep: null }));
         });
+        dropTimers(up.map((d) => d.id));
       }
     },
-    [power, say, forget, setLocal],
+    [power, say, forget, setLocal, dropTimers],
   );
 
   // While you drag, send the level about three times a second, then the final one.
@@ -292,6 +323,123 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
     [expect, settleSoon, say],
   );
 
+  // Colors go out a little slower than brightness: each one is two changes per light.
+  const lastPaint = useRef(0);
+  const paintLights = useCallback(
+    async (changes: LookChange[], final: boolean) => {
+      const up = changes.filter((c) => c.d.reachable);
+      if (!up.length || !Native) return;
+      const t = Date.now();
+      const colors: { id: string; h: number; s: number }[] = [];
+      const temps = new Map<number, string[]>();
+      const levels = new Map<number, string[]>();
+      for (const { d, look, level } of up) {
+        const patch: Patch = { on: true };
+        if (level != null && d.brightness != null) {
+          patch.brightness = level;
+          levels.set(level, [...(levels.get(level) ?? []), d.id]);
+        }
+        if (look && 'k' in look) {
+          patch.white = look.k;
+          if (d.temp != null) temps.set(look.k, [...(temps.get(look.k) ?? []), d.id]);
+          // No white bulbs inside: mix it from color.
+          else if (d.hue != null) colors.push({ id: d.id, ...hsOfKelvin(look.k) });
+        } else if (look && d.hue != null) {
+          Object.assign(patch, { hue: look.h, sat: look.s, white: null });
+          colors.push({ id: d.id, ...look });
+        }
+        expect([d.id], patch);
+      }
+      if (!final && t - lastPaint.current < 400) return;
+      lastPaint.current = t;
+      setWhites((w) => {
+        const next = { ...w };
+        for (const { d, look } of up) {
+          if (look && 'k' in look) next[d.id] = { k: look.k, h: d.hue ?? 0, s: d.sat ?? 0 };
+          else if (look) delete next[d.id];
+        }
+        return next;
+      });
+      const ids = up.map((c) => c.d.id);
+      const off = up.filter((c) => !c.d.on).map((c) => c.d.id);
+      if (off.length) await Native.setPower(off, true).catch(() => off);
+      const n = Native;
+      const results = await Promise.all([
+        colors.length ? n.setColor(colors.map((c) => c.id), colors.map((c) => c.h), colors.map((c) => c.s)).catch(() => colors.map((c) => c.id)) : [],
+        ...[...temps].map(([k, list]) => n.setWhite(list, mired(k)).catch(() => list)),
+        ...[...levels].map(([level, list]) => n.setBrightness(list, level).catch(() => list)),
+      ]);
+      if (!final) return;
+      settleSoon(ids);
+      const failed = new Set(results.flat());
+      if (failed.size) say(failed.size === ids.length ? 'That light isn’t responding' : 'One of those lights isn’t responding');
+    },
+    [expect, settleSoon, say],
+  );
+
+  const allOff = useCallback(
+    (views: TileView[]) => {
+      const lit = views.filter((v) => v.on);
+      const devices = lit.flatMap((v) => v.devices.filter((d) => d.on && d.reachable));
+      if (!devices.length) return;
+      haptic.thud();
+      power(devices, false, 'One of those lights');
+      const ids = devices.map((d) => d.id);
+      const sleep = localRef.current.sleep;
+      if (sleep && devices.some((d) => d.key === sleep.light)) setLocal((l) => ({ ...l, sleep: null }));
+      // Keep their timers until the time to undo is over.
+      const tidy = setTimeout(() => dropTimers(ids), 7000);
+      say(`${lit.length} ${lit.length === 1 ? 'light' : 'lights'} turned off`, true, () => {
+        clearTimeout(tidy);
+        haptic.tick();
+        power(devices, true, 'One of those lights');
+        if (sleep) setLocal((l) => (l.sleep ? l : { ...l, sleep }));
+      });
+    },
+    [power, say, setLocal, dropTimers],
+  );
+
+  // ---------------- "Turn off in", for any light or folder ----------------
+
+  const sleepName = 'Den Sleep ';
+  const offAt = useCallback(
+    (v: TileView) => {
+      if (!v.on) return null;
+      const t = snap.timers.find((x) => x.firedAt == null && x.fireAt > now && v.devices.some((d) => x.deviceIds.includes(d.id)));
+      return t?.fireAt ?? null;
+    },
+    [snap.timers, now],
+  );
+
+  const turnOffAt = useCallback(
+    async (v: TileView, at: number) => {
+      const up = v.devices.filter((d) => d.reachable);
+      if (!Native || !up.length) return say(`${v.name} isn’t responding`);
+      setTiming(v.tile.id);
+      haptic.tap();
+      const lit = v.on ? up.filter((d) => d.on) : up;
+      if (!v.on && !(await power(up, true, v.name))) return setTiming(null);
+      // This timer takes over from the sleep routine's.
+      const sleep = localRef.current.sleep;
+      if (sleep && lit.some((d) => d.key === sleep.light)) setLocal((l) => ({ ...l, sleep: null }));
+      const why = await Native.setOffTimer(timerName('Light', v.name), lit.map((d) => d.id), at).catch((e: any) => String(e?.message ?? e));
+      setTiming(null);
+      if (why) say(`The off timer didn’t save: ${why}`);
+      else haptic.success();
+    },
+    [power, say, setLocal],
+  );
+
+  const cancelOff = useCallback(
+    (v: TileView) => {
+      haptic.tick();
+      const sleep = localRef.current.sleep;
+      if (sleep && v.devices.some((d) => d.key === sleep.light)) setLocal((l) => ({ ...l, sleep: null }));
+      Native?.clearOffTimer(v.devices.map((d) => d.id)).catch(() => {});
+    },
+    [setLocal],
+  );
+
   // ---------------- Charging ----------------
 
   const startCharge = useCallback(
@@ -308,7 +456,8 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
       setLocal((l) => ({
         ...l,
         lastPlug: plug,
-        lastLevel: c.mode === 'level' ? { ...l.lastLevel, [c.id]: level } : l.lastLevel,
+        // A new charge on your automation: start learning how fast this one goes.
+        track: c.mode === 'auto' ? { plug, startedAt: t, base: l.rates[plug] ?? NO_RATES, points: [] } : l.track?.plug === plug ? null : l.track,
         charges: [...l.charges, { chargerId: c.id, name: c.name, icon: c.icon, color: c.color, mode: c.mode, plug, startedAt: t, from: c.mode === 'level' ? level : null, stop: c.stop, rate: c.rate, offAt, timer: 'none' }],
       }));
       const problem = await Native.cycle(d.id).catch((e: any) => String(e?.message ?? e));
@@ -318,11 +467,11 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
         return say(`${where}: ${problem}`);
       }
       if (offAt != null) {
-        const why = await Native.setOffTimer(timerName(c.name, where), d.id, offAt).catch((e: any) => String(e?.message ?? e));
+        const why = await Native.setOffTimer(timerName(c.name, where), [d.id], offAt).catch((e: any) => String(e?.message ?? e));
         const mine = () => localRef.current.charges.some((x) => x.plug === plug && x.startedAt === t);
         // Stopped while the timer was being saved: take the timer back.
         if (!mine()) {
-          if (!localRef.current.charges.some((x) => x.plug === plug)) await Native.clearOffTimer(d.id).catch(() => {});
+          if (!localRef.current.charges.some((x) => x.plug === plug)) await Native.clearOffTimer([d.id]).catch(() => {});
           return setStarting(null);
         }
         // Only now is it sure that Apple Home will turn this off.
@@ -334,7 +483,7 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
         // Still this charge? You may have stopped it while iOS was asking.
         if (can && mine()) {
           const title = c.mode === 'level' ? `${c.name} should be about ${c.stop}%` : `${c.name} is done`;
-          Native.notify(`charge:${plug}`, title, why ? `Den couldn’t set a timer, so turn off ${where} yourself.` : `The ${where} charger turned off.`, offAt);
+          Native.notify(`charge:${plug}`, title, why ? `Den couldn’t set a timer, so turn off ${where} yourself.` : `The ${where} charger should be off now.`, offAt);
         }
       }
       setStarting(null);
@@ -362,13 +511,13 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
       if (!Native || !key || !d) return say('Pick your sleep light in Setup first');
       if (turnOn && !(await power([d], true, d.name))) return;
       setLocal((l) => ({ ...l, sleep: { light: key, startedAt: Date.now(), offAt, timer: 'none' } }));
-      const why = await Native.setOffTimer(timerName('Sleep', d.name), d.id, offAt).catch((e: any) => String(e?.message ?? e));
+      const why = await Native.setOffTimer(timerName('Sleep', d.name), [d.id], offAt).catch((e: any) => String(e?.message ?? e));
       if (why) {
         setLocal((l) => (l.sleep ? { ...l, sleep: { ...l.sleep, timer: 'failed' } } : l));
         return say(`The light is on, but the off timer didn’t save: ${why}`);
       }
       // Turned off while the timer was being saved: take the timer back.
-      if (!localRef.current.sleep) return void Native.clearOffTimer(d.id).catch(() => {});
+      if (!localRef.current.sleep) return void Native.clearOffTimer([d.id]).catch(() => {});
       setLocal((l) => (l.sleep ? { ...l, sleep: { ...l.sleep, timer: 'ok' } } : l));
       haptic.success();
     },
@@ -388,7 +537,7 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
   const sleep = useMemo(() => {
     if (local.sleep && local.sleep.offAt > now) return { offAt: local.sleep.offAt, ok: local.sleep.timer === 'ok' };
     const d = sleepKey ? real.get(sleepKey) : undefined;
-    const t = d?.on ? snap.timers.find((x) => x.deviceId === d.id && x.firedAt == null && x.fireAt > now) : undefined;
+    const t = d?.on ? snap.timers.find((x) => x.deviceIds.includes(d.id) && x.name.startsWith(sleepName) && x.firedAt == null && x.fireAt > now) : undefined;
     return t ? { offAt: t.fireAt, ok: true } : null;
   }, [local.sleep, now, sleepKey, real, snap.timers]);
 
@@ -400,7 +549,7 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
     haptic.tick();
     setLocal((l) => ({ ...l, sleep: null }));
     if (!d) return;
-    Native?.clearOffTimer(d.id).catch(() => {});
+    Native?.clearOffTimer([d.id]).catch(() => {});
     power([d], false, d.name);
   }, [real, power, setLocal]);
 
@@ -423,13 +572,36 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
     }
   }, [loaded, snap, real, now, setLocal, forget, power]);
 
+  // ---------------- Learning how fast this iPhone or iPad charges ----------------
+
+  useEffect(() => {
+    const t = local.track;
+    if (!t || !battery || battery.level < 0) return;
+    const c = local.charges.find((x) => x.plug === t.plug && x.mode === 'auto');
+    // Over, or replaced: what it learned is already saved.
+    if (!c || c.startedAt !== t.startedAt) return setLocal((l) => ({ ...l, track: null }));
+    if (!battery.charging || battery.level > c.stop) return;
+    const next = addPoint(t, battery.level, Date.now());
+    if (next !== t) setLocal((l) => ({ ...l, track: next, rates: { ...l.rates, [t.plug]: learn(next) } }));
+  }, [battery, local.track, local.charges, setLocal]);
+
+  const reach = useCallback(
+    (plug: string, stop: number) => {
+      const rates = local.rates[plug] ?? NO_RATES;
+      if (local.track?.plug === plug) return reachAt(local.track, rates, stop, now);
+      // Not started yet: guess from the battery as it is.
+      return battery && battery.level >= 0 ? reachAt({ plug, startedAt: now, base: rates, points: [{ at: now, level: battery.level }] }, rates, stop, now) : null;
+    },
+    [local.rates, local.track, now, battery],
+  );
+
   /** This device's charges, plus plug timers your other device started. */
   const charges = useMemo(() => {
     const mine = local.charges;
     const others: Charge[] = [];
     for (const t of snap.timers) {
-      const d = matched.devices.find((x) => x.id === t.deviceId);
-      if (!d || d.kind !== 'outlet' || d.key === sleepKey || !d.on || t.firedAt != null || t.fireAt <= now || mine.some((c) => c.plug === d.key)) continue;
+      const d = matched.devices.find((x) => t.deviceIds.includes(x.id));
+      if (!d || d.kind !== 'outlet' || d.key === sleepKey || t.name.startsWith('Den Light ') || !d.on || t.firedAt != null || t.fireAt <= now || mine.some((c) => c.plug === d.key)) continue;
       const where = shown.outlets.find((x) => x.refs.includes(d.key))?.name ?? d.name;
       const plain = t.name.replace(/^Den /, '');
       const tail = ` ${timerName(where).slice(4)}`;
@@ -465,8 +637,17 @@ export function DenProvider({ children }: { children: React.ReactNode }) {
     clearNotice,
     edit,
     refresh,
+    pull,
     toggle,
     dim,
+    paintLights,
+    allOff,
+    offAt,
+    timing,
+    turnOffAt,
+    cancelOff,
+    reach,
+    patchLocal: setLocal,
     startCharge,
     stopCharge,
     startSleep,

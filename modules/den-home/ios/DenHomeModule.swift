@@ -8,10 +8,9 @@ private let group = "group.com.brianmangaru.den"
 private let layoutKey = "den.layout"
 
 /// Den's native side: Apple Home (HomeBox.swift), this device's battery, the shared layout in
-/// iCloud, the widget's data, "it's done" notifications, and the AirPods test (AirPodsProbe.swift).
+/// iCloud, the widget's data, "it's done" notifications, and the Hue Bridge (HueLink.swift).
 public class DenHomeModule: Module {
   private lazy var home = HomeBox()
-  private var probe: AirPodsProbe?
   private var cloudWatch: NSObjectProtocol?
   private let store = UserDefaults(suiteName: group) ?? .standard
 
@@ -41,8 +40,9 @@ public class DenHomeModule: Module {
     }.runOnQueue(.main)
 
     /// Asks every light and outlet for its state again.
-    AsyncFunction("refresh") { () -> Void in
-      self.home.refresh()
+    /// Resolves once they've all answered, or after 5 seconds.
+    AsyncFunction("refresh") { (promise: Promise) in
+      self.home.refresh { promise.resolve(nil) }
     }.runOnQueue(.main)
 
     /// Resolves with the ids that didn't answer.
@@ -54,18 +54,28 @@ public class DenHomeModule: Module {
       self.home.setBrightness(ids, level: level) { failed in promise.resolve(failed) }
     }.runOnQueue(.main)
 
+    /// One color per light: hue 0–360 and saturation 0–100.
+    AsyncFunction("setColor") { (ids: [String], hues: [Double], sats: [Double], promise: Promise) in
+      self.home.setColor(ids, hues: hues, sats: sats) { failed in promise.resolve(failed) }
+    }.runOnQueue(.main)
+
+    /// A white, in mireds.
+    AsyncFunction("setWhite") { (ids: [String], mireds: Int, promise: Promise) in
+      self.home.setWhite(ids, mireds: mireds) { failed in promise.resolve(failed) }
+    }.runOnQueue(.main)
+
     /// Off, 2 seconds, on: clears a timer the plug itself may be running. Resolves "" or what went wrong.
     AsyncFunction("cycle") { (id: String, promise: Promise) in
       self.home.cycle(id) { problem in promise.resolve(problem) }
     }.runOnQueue(.main)
 
-    /// Saves a one-time "off" in Apple Home, replacing any Den timer for that device. "" or what went wrong.
-    AsyncFunction("setOffTimer") { (name: String, id: String, fireAtMs: Double, promise: Promise) in
-      self.home.setOffTimer(name: name, id: id, fireAt: Date(timeIntervalSince1970: fireAtMs / 1000)) { problem in promise.resolve(problem) }
+    /// Saves a one-time "off" in Apple Home, replacing any Den timer for those devices. "" or what went wrong.
+    AsyncFunction("setOffTimer") { (name: String, ids: [String], fireAtMs: Double, promise: Promise) in
+      self.home.setOffTimer(name: name, ids: ids, fireAt: Date(timeIntervalSince1970: fireAtMs / 1000)) { problem in promise.resolve(problem) }
     }.runOnQueue(.main)
 
-    AsyncFunction("clearOffTimer") { (id: String, promise: Promise) in
-      self.home.clearOffTimer(id: id) { promise.resolve(nil) }
+    AsyncFunction("clearOffTimer") { (ids: [String], promise: Promise) in
+      self.home.clearOffTimer(ids: ids) { promise.resolve(nil) }
     }.runOnQueue(.main)
 
     // ---------------- This iPhone or iPad ----------------
@@ -82,15 +92,23 @@ public class DenHomeModule: Module {
       ]
     }.runOnQueue(.main)
 
-    /// Looks for a battery number over Bluetooth. Takes about 12 seconds; resolves with a short report.
-    AsyncFunction("testAirPods") { (promise: Promise) in
-      let probe = AirPodsProbe()
-      self.probe = probe
-      probe.run { [weak self] report in
-        self?.probe = nil
-        promise.resolve(report)
+    // ---------------- Hue Bridge ----------------
+
+    /// One request to the bridge on your Wi-Fi. status 0 = no answer, and text says why.
+    AsyncFunction("hueSend") { (host: String, bridgeId: String, method: String, path: String, key: String, body: String, promise: Promise) in
+      HueLink(bridgeId: bridgeId).send(host: host, method: method, path: path, key: key, body: body) { status, text in
+        let answer: [String: Any] = ["status": status, "text": text]
+        promise.resolve(answer)
       }
-    }.runOnQueue(.main)
+    }
+
+    Function("secretRead") { (name: String) -> String in
+      return Secret.read(name)
+    }
+
+    Function("secretWrite") { (name: String, text: String) -> Void in
+      Secret.write(name, text)
+    }
 
     // ---------------- The layout, shared through iCloud ----------------
 

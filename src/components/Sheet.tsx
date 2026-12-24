@@ -14,7 +14,8 @@ export default function Sheet({ visible, onClose, children }: { visible: boolean
   const [mounted, setMounted] = useState(visible);
   const [h, setH] = useState(600);
   // On an iPad the sheet is a centered card's width, not the whole screen.
-  const wide = useWindowDimensions().width > 600;
+  const screen = useWindowDimensions().width;
+  const wide = screen > 600;
   // 0 = fully open, 1 = fully closed.
   const off = useSharedValue(1);
   const start = useSharedValue(0);
@@ -64,7 +65,7 @@ export default function Sheet({ visible, onClose, children }: { visible: boolean
         </Animated.View>
         <View style={{ flex: 1 }} pointerEvents="box-none" />
         <GestureDetector gesture={drag}>
-          <Animated.View style={[st.sheet, wide && st.wide, sheetStyle]} onLayout={(e) => setH(Math.max(1, e.nativeEvent.layout.height))}>
+          <Animated.View style={[st.sheet, wide && { left: (screen - 480) / 2, right: undefined, width: 480 }, sheetStyle]} onLayout={(e) => setH(Math.max(1, e.nativeEvent.layout.height))}>
             <View style={st.handleRow}>
               <View style={st.handle} />
             </View>
@@ -78,7 +79,6 @@ export default function Sheet({ visible, onClose, children }: { visible: boolean
 
 const st = StyleSheet.create({
   sheet: { position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '94%', backgroundColor: C.bg, borderTopLeftRadius: 28, borderTopRightRadius: 28 },
-  wide: { left: undefined, right: undefined, width: 480, alignSelf: 'center' },
   handleRow: { alignItems: 'center', paddingTop: 8 },
   handle: { width: 36, height: 5, borderRadius: 3, backgroundColor: C.line },
 });

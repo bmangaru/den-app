@@ -1,19 +1,22 @@
 import { Ionicons } from '@expo/vector-icons';
-import React from 'react';
-import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import React, { useState } from 'react';
+import { ActivityIndicator, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Go } from '../../App';
-import ChargePanel, { chargeLine } from '../components/ChargePanel';
+import ChargePanel from '../components/ChargePanel';
 import DragBar from '../components/DragBar';
-import { Badge } from '../components/Sym';
+import Pie from '../components/Pie';
+import PowerButton from '../components/PowerButton';
+import { Badge, Sym } from '../components/Sym';
 import { Button, Card, PageHeader, SectionLabel } from '../components/ui';
 import { clock, duration, levelNow, minsLeft } from '../charging';
 import { useDen } from '../den';
 import * as haptic from '../haptics';
+import { useHue } from '../hueLink';
 import { COLORS } from '../icons';
-import { moveTile, patchTile, type TileView, viewSection } from '../layout';
-import { type MenuItem, openMenu } from '../menu';
+import { inAllOff, type TileView, viewSection } from '../layout';
+import { openMenu } from '../menu';
 import { listEnter, listExit, listLayout } from '../motion';
 import { C } from '../theme';
 import type { Charge, Charger, Section } from '../types';
@@ -29,6 +32,18 @@ export default function HomeScreen({ go, onStarted }: { go: Go; onStarted: (c: C
   const wide = width >= 900;
   const edge = wide ? 36 : 20;
   const page = wide ? width - edge * 2 : Math.min(width - edge * 2, 760);
+
+  // Pull down: every light and outlet says how it really is before the spinner goes away.
+  const hue = useHue();
+  const [pulling, setPulling] = useState(false);
+  const pull = async () => {
+    setPulling(true);
+    await Promise.all([den.pull(), Promise.race([hue.reload(), new Promise((r) => setTimeout(r, 4000))])]);
+    setPulling(false);
+    haptic.tick();
+  };
+  const refreshing = <RefreshControl refreshing={pulling} onRefresh={pull} tintColor={C.sub} />;
+  const hint = <Text style={st.hint}>Pull down to refresh.</Text>;
 
   const ready = snap.status === 'ready';
   const outlets = viewSection(layout, 'outlets', byKey);
@@ -54,7 +69,7 @@ export default function HomeScreen({ go, onStarted }: { go: Go; onStarted: (c: C
     const left = 400;
     const right = page - left - 28;
     return (
-      <ScrollView contentContainerStyle={{ paddingTop: insets.top + 16, paddingBottom: insets.bottom + 24, paddingHorizontal: edge, gap: 24 }}>
+      <ScrollView refreshControl={refreshing} contentContainerStyle={{ paddingTop: insets.top + 16, paddingBottom: insets.bottom + 24, paddingHorizontal: edge, gap: 24 }}>
         {header}
         <View style={{ flexDirection: 'row', gap: 28, alignItems: 'flex-start' }}>
           <View style={{ width: left, gap: 20 }}>
@@ -71,17 +86,19 @@ export default function HomeScreen({ go, onStarted }: { go: Go; onStarted: (c: C
             <Tiles section="outlets" views={outlets} width={right} columns={3} gap={14} go={go} />
           </View>
         </View>
+        {hint}
       </ScrollView>
     );
   }
 
   const columns = page > 560 ? 3 : 2;
   return (
-    <ScrollView contentContainerStyle={{ paddingTop: insets.top + 8, paddingBottom: insets.bottom + 24, gap: 16, width: page, alignSelf: 'center' }}>
+    <ScrollView refreshControl={refreshing} contentContainerStyle={{ paddingTop: insets.top + 8, paddingBottom: insets.bottom + 24, gap: 16, width: page, alignSelf: 'center' }}>
       {header}
       {top}
       <Tiles section="outlets" views={outlets} width={page} columns={columns} gap={GAP} go={go} />
       <Tiles section="lights" views={lights} width={page} columns={columns} gap={GAP} go={go} />
+      {hint}
     </ScrollView>
   );
 }
@@ -161,37 +178,45 @@ function Running({ go, wide }: { go: Go; wide: boolean }) {
   );
 }
 
+/** Every charge reads the same way: when it turns off, the battery in the bar, and the time left. "~" = a guess. */
 function ChargeRow({ c, onPress }: { c: Charge; onPress: () => void }) {
-  const { battery, now, layout, byKey, starting } = useDen();
+  const { battery, now, layout, byKey, starting, reach } = useDen();
   const where = layout.outlets.find((t) => t.refs.includes(c.plug))?.name ?? byKey.get(c.plug)?.name ?? '';
-  const level = levelNow(c, now);
-  const auto = c.mode === 'auto';
   const busy = starting === c.plug;
+  const auto = c.mode === 'auto';
+  // Den can only read the battery of the device it's running on.
+  const mine = auto && !!battery?.charging && battery.level >= 0;
+  const about = mine ? reach(c.plug, c.stop) : null;
+  const guess = levelNow(c, now);
+  const level = mine ? battery!.level : guess;
+  const total = c.offAt != null && c.startedAt ? c.offAt - c.startedAt : 0;
+  // No battery to show (a speaker on a set time): the bar fills with the time instead.
+  const fill = level ?? (total > 0 ? Math.max(0, Math.min(100, ((now - c.startedAt) / total) * 100)) : null);
+  const text = level == null ? '' : `${mine ? '' : '~'}${level}%`;
+  const off = c.offAt != null ? `Off at ${clock(c.offAt)}` : about != null ? `Off at ~${clock(about)}` : `Off at ${c.stop}%`;
+  const left = busy ? 'Starting…' : c.offAt != null ? `${duration(minsLeft(c.offAt, now))} left` : about != null ? `About ${duration(minsLeft(about, now))} left` : mine ? 'Learning its speed' : 'Your automation';
   return (
-    <Pressable accessibilityRole="button" onPress={onPress} style={st.row}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${c.name}, ${off}, ${text}`} onPress={onPress} style={st.row}>
       <Badge icon={c.icon} color={c.color} />
-      <View style={{ flex: 1, gap: level != null ? 8 : 2 }}>
+      <View style={{ flex: 1, gap: 8 }}>
         <View style={st.between}>
           <Text style={[st.name, { flex: 1 }]} numberOfLines={1}>
-            {c.name}
+            {mine ? (battery!.pad ? 'This iPad' : 'This iPhone') : c.name}
           </Text>
-          <Text style={st.value}>{auto ? (battery && battery.level >= 0 ? `${battery.level}%` : 'Charging') : chargeLine(c)}</Text>
+          <Text style={st.value}>{off}</Text>
         </View>
-        {level != null ? (
+        {fill != null ? (
           <View style={st.track}>
-            <View style={[st.fill, { width: `${level}%` }]} />
-            <View style={[st.mark, { left: `${c.stop}%` }]} />
+            <View style={[st.fill, { width: `${fill}%` }]}>{fill >= 18 && text ? <Text style={[st.inBar, { color: C.bg, right: 8 }]}>{text}</Text> : null}</View>
+            {fill < 18 && text ? <Text style={[st.inBar, { color: C.text, left: `${fill}%`, marginLeft: 8 }]}>{text}</Text> : null}
+            {level != null ? <View style={[st.mark, { left: `${c.stop}%` }]} /> : null}
           </View>
         ) : null}
         <View style={st.between}>
           <Text style={st.sub} numberOfLines={1}>
-            {level != null ? `About ${level}%, ${where}` : where}
+            {where}
           </Text>
-          {!auto && c.timer !== 'ok' && !busy ? (
-            <Text style={[st.sub, { color: C.orange }]}>No timer</Text>
-          ) : (
-            <Text style={st.sub}>{busy ? 'Starting…' : auto ? chargeLine(c) : `${duration(minsLeft(c.offAt!, now))} left`}</Text>
-          )}
+          {!auto && c.timer !== 'ok' && !busy ? <Text style={[st.sub, { color: C.orange }]}>No timer</Text> : <Text style={st.sub}>{left}</Text>}
         </View>
       </View>
     </Pressable>
@@ -199,30 +224,17 @@ function ChargeRow({ c, onPress }: { c: Charge; onPress: () => void }) {
 }
 
 function Tiles({ section, views, width, columns, gap, cards = false, go }: { section: Section; views: TileView[]; width: number; columns: number; gap: number; cards?: boolean; go: Go }) {
-  const { edit, say, toggle, layout } = useDen();
+  const { toggle, allOff } = useDen();
   const w = Math.floor((width - gap * (columns - 1)) / columns);
-  const ids = views.map((v) => v.tile.id);
-
-  const hold = (v: TileView, i: number) => {
-    const id = v.tile.id;
-    const items: MenuItem[] = [];
-    if (v.level != null && v.reachable) items.push({ label: 'Brightness', run: () => go.sheet({ name: 'light', tile: id }) });
-    if (layout.sleep.light && v.tile.refs.includes(layout.sleep.light)) items.push({ label: 'Sleep routine', run: () => go.sheet({ name: 'sleep' }) });
-    items.push({ label: 'Edit', run: () => go.page({ name: 'tile', id, section }) });
-    const move = (by: 1 | -1) => () => {
-      haptic.tap();
-      edit((l) => moveTile(l, section, id, by, ids));
-    };
-    if (i > 0) items.push({ label: 'Move left', run: move(-1) });
-    if (i < views.length - 1) items.push({ label: 'Move right', run: move(1) });
-    items.push({
-      label: 'Hide',
-      run: () => {
-        edit((l) => patchTile(l, id, { hidden: true }));
-        say(`${v.name} is hidden. Bring it back in Setup.`, true);
-      },
-    });
-    openMenu(v.name, items);
+  const lit = section === 'lights' ? views.filter((v) => v.on) : [];
+  const easy = lit.filter(inAllOff);
+  const open = (v: TileView) => {
+    haptic.tap();
+    go.sheet({ name: 'light', tile: v.tile.id });
+  };
+  const hold = (v: TileView) => {
+    haptic.thud();
+    go.sheet({ name: 'menu', tile: v.tile.id });
   };
 
   return (
@@ -233,26 +245,59 @@ function Tiles({ section, views, width, columns, gap, cards = false, go }: { sec
           <Text style={st.link}>New folder</Text>
         </Pressable>
       </View>
+      {easy.length ? (
+        <Animated.View entering={listEnter} exiting={listExit} style={st.allRow}>
+          <Text style={st.name}>{`${lit.length} ${lit.length === 1 ? 'light' : 'lights'} on`}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Turn all lights off" onPress={() => allOff(easy)} style={({ pressed }) => [st.allOff, pressed && { opacity: 0.8 }]}>
+            <Ionicons name="power" size={19} color={C.bg} />
+            <Text style={{ color: C.bg, fontSize: 16, fontWeight: '700' }}>All off</Text>
+          </Pressable>
+        </Animated.View>
+      ) : null}
       {!views.length ? <Text style={{ color: C.sub, fontSize: 15, paddingHorizontal: 4 }}>Nothing here yet</Text> : null}
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap }}>
-        {views.map((v, i) => (
+      <Animated.View layout={listLayout} style={{ flexDirection: 'row', flexWrap: 'wrap', gap }}>
+        {views.map((v) => (
           <Animated.View key={v.tile.id} layout={listLayout} entering={listEnter} exiting={listExit} style={{ width: w }}>
-            {cards ? <LightCard v={v} onHold={() => hold(v, i)} /> : <TileButton v={v} onPress={() => toggle(v)} onHold={() => hold(v, i)} />}
+            {cards ? (
+              <LightCard v={v} onOpen={() => open(v)} onHold={() => hold(v)} />
+            ) : v.adjust ? (
+              <OpenTile v={v} onOpen={() => open(v)} onPower={() => toggle(v)} onHold={() => hold(v)} />
+            ) : (
+              <SwitchTile v={v} onPress={() => toggle(v)} onHold={() => hold(v)} />
+            )}
           </Animated.View>
         ))}
-      </View>
+      </Animated.View>
     </View>
   );
 }
 
-/** One tap on or off; hold for the menu. */
-function TileButton({ v, onPress, onHold }: { v: TileView; onPress: () => void; onHold: () => void }) {
+/** The tile's icon, on the color (or colors) its lights really are. */
+function LightBadge({ v, size }: { v: TileView; size: number }) {
+  if (!v.on || !v.paints.length) return <Badge icon={v.tile.icon} color={v.tile.color} size={size} off={!v.on} />;
+  return (
+    <Pie size={size} colors={v.paints}>
+      <Sym icon={v.tile.icon} size={Math.round(size * 0.55)} color={C.bg} />
+    </Pie>
+  );
+}
+
+/** "40%", or "Off at 11:15" while a timer runs. */
+function useLine(v: TileView) {
+  const { offAt } = useDen();
+  const at = offAt(v);
+  return at ? `Off at ${clock(at)}` : v.sub;
+}
+
+/** On or off is all it does: tap anywhere. Hold for the menu. */
+function SwitchTile({ v, onPress, onHold }: { v: TileView; onPress: () => void; onHold: () => void }) {
   const col = COLORS[v.tile.color] ?? COLORS.blue;
+  const line = useLine(v);
   return (
     <Pressable
       accessibilityRole="switch"
       accessibilityState={{ checked: v.on }}
-      accessibilityLabel={`${v.name}, ${v.sub}`}
+      accessibilityLabel={`${v.name}, ${line}`}
       onPress={onPress}
       onLongPress={onHold}
       delayLongPress={350}
@@ -264,33 +309,54 @@ function TileButton({ v, onPress, onHold }: { v: TileView; onPress: () => void; 
           {v.name}
         </Text>
         <Text style={[st.sub, v.on && { color: col.color }]} numberOfLines={1}>
-          {v.sub}
+          {line}
         </Text>
       </View>
     </Pressable>
   );
 }
 
+/** It has more to change: the power button switches it, and anywhere else opens it. Hold for the menu. */
+function OpenTile({ v, onOpen, onPower, onHold }: { v: TileView; onOpen: () => void; onPower: () => void; onHold: () => void }) {
+  const col = COLORS[v.tile.color] ?? COLORS.orange;
+  const line = useLine(v);
+  return (
+    <View style={[st.tile, { gap: 0, paddingHorizontal: 0, backgroundColor: v.on ? col.deep : C.card }]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`${v.name}, ${line}`} accessibilityHint="Opens its colors and brightness" onPress={onOpen} onLongPress={onHold} delayLongPress={350} style={({ pressed }) => [st.open, pressed && { opacity: 0.7 }]}>
+        <LightBadge v={v} size={30} />
+        <View style={{ flex: 1, gap: 1 }}>
+          <Text style={[st.tileName, { fontSize: 14 }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+            {v.name}
+          </Text>
+          <Text style={[st.sub, v.on && { color: col.color }]} numberOfLines={1}>
+            {line}
+          </Text>
+        </View>
+      </Pressable>
+      <PowerButton on={v.on} color={col.color} label={`${v.name} on or off`} onPress={onPower} onHold={onHold} style={{ width: 46, height: 60 }} />
+    </View>
+  );
+}
+
 /** The iPad's bigger light, with its brightness right there. */
-function LightCard({ v, onHold }: { v: TileView; onHold: () => void }) {
+function LightCard({ v, onOpen, onHold }: { v: TileView; onOpen: () => void; onHold: () => void }) {
   const { toggle, dim } = useDen();
   const col = COLORS[v.tile.color] ?? COLORS.orange;
+  const line = useLine(v);
   const dims = v.devices.filter((d) => d.brightness != null);
   return (
     <View style={[st.lightCard, { backgroundColor: v.on ? col.deep : C.card, opacity: v.reachable ? 1 : 0.5 }]}>
-      <Pressable accessibilityRole="switch" accessibilityState={{ checked: v.on }} accessibilityLabel={`${v.name}, ${v.sub}`} onPress={() => toggle(v)} onLongPress={onHold} delayLongPress={350} style={{ gap: 12 }}>
+      <Pressable accessibilityRole={v.adjust ? 'button' : 'switch'} accessibilityState={v.adjust ? undefined : { checked: v.on }} accessibilityLabel={`${v.name}, ${line}`} onPress={v.adjust ? onOpen : () => toggle(v)} onLongPress={onHold} delayLongPress={350} style={{ gap: 12 }}>
         <View style={[st.between, { alignItems: 'flex-start' }]}>
-          <Badge icon={v.tile.icon} color={v.tile.color} size={48} off={!v.on} />
-          <View style={[st.switch, { backgroundColor: v.on ? C.green : '#3A424E', alignItems: v.on ? 'flex-end' : 'flex-start' }]}>
-            <View style={st.knob} />
-          </View>
+          <LightBadge v={v} size={48} />
+          {v.adjust ? <PowerButton on={v.on} color={col.color} size={44} label={`${v.name} on or off`} onPress={() => toggle(v)} onHold={onHold} /> : null}
         </View>
         <View>
           <Text style={{ color: C.text, fontSize: 16, fontWeight: '600' }} numberOfLines={1}>
             {v.name}
           </Text>
           <Text style={[st.sub, v.on && { color: col.color }]} numberOfLines={1}>
-            {v.sub}
+            {line}
           </Text>
         </View>
       </Pressable>
@@ -315,12 +381,15 @@ const st = StyleSheet.create({
   value: { color: C.text, fontSize: 20, fontWeight: '700', fontVariant: ['tabular-nums'] },
   sub: { color: C.sub, fontSize: 13 },
   divider: { height: StyleSheet.hairlineWidth, backgroundColor: '#333A46', marginLeft: 16 },
-  track: { height: 8, borderRadius: 4, backgroundColor: C.line },
-  fill: { height: 8, borderRadius: 4, backgroundColor: C.green },
-  mark: { position: 'absolute', top: -3, width: 2, height: 14, backgroundColor: C.text },
+  track: { height: 24, borderRadius: 8, backgroundColor: C.line, overflow: 'hidden', justifyContent: 'center' },
+  fill: { height: 24, backgroundColor: C.green, justifyContent: 'center' },
+  inBar: { position: 'absolute', fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  mark: { position: 'absolute', top: 0, bottom: 0, width: 2, backgroundColor: C.text },
+  hint: { color: '#6B7482', fontSize: 12, textAlign: 'center' },
+  allRow: { height: 60, borderRadius: 18, backgroundColor: C.card, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 16, paddingRight: 8 },
+  allOff: { height: 44, borderRadius: 14, backgroundColor: C.orange, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  open: { flex: 1, height: 60, flexDirection: 'row', alignItems: 'center', gap: 7, paddingLeft: 9 },
   tile: { height: 60, borderRadius: 18, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12 },
   tileName: { color: C.text, fontSize: 15, fontWeight: '600' },
   lightCard: { borderRadius: 18, padding: 16, gap: 12 },
-  switch: { width: 52, height: 32, borderRadius: 16, padding: 2 },
-  knob: { width: 28, height: 28, borderRadius: 14, backgroundColor: '#FFFFFF' },
 });

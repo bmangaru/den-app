@@ -69,7 +69,7 @@ export default function ChargerEditor({ id, go }: { id: string | null; go: Go })
             </>
           ) : null}
         </Card>
-        <Text style={st.note}>{draft.mode === 'auto' ? `${kind.note} “Stop at” is only what Den shows; change the real number in Shortcuts.` : kind.note}</Text>
+        <Text style={st.note}>{draft.mode === 'auto' ? `${kind.note} “Stop at” is only for Den’s guess. If you change it, change your automation in Shortcuts too.` : kind.note}</Text>
       </View>
       {id && layout.chargers.length > 1 ? (
         <Button

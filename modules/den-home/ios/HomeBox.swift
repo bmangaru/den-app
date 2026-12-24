@@ -6,7 +6,11 @@ import UIKit
 private let prefix = "Den "
 
 /// Small holders, so callbacks can add to them safely.
-private final class Failures { var ids: [String] = [] }
+private final class Failures { var ids = Set<String>() }
+private final class Once { var ran = false }
+
+/// What Den reads from each light or outlet.
+private let readTypes = [HMCharacteristicTypePowerState, HMCharacteristicTypeBrightness, HMCharacteristicTypeHue, HMCharacteristicTypeSaturation, HMCharacteristicTypeColorTemperature]
 private final class KeepAlive {
   private var task = UIBackgroundTaskIdentifier.invalid
   func begin() {
@@ -114,20 +118,35 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
     return names.first { !$0.isEmpty && !factory.contains($0) } ?? (siblings > 1 ? service.name : accessory.name)
   }
 
-  func refresh() {
-    guard let home = current else { return emit() }
+  /// The names the maker (or the Hue app) gave it: every "Name" Apple Home has read from its services.
+  private func factoryNames(_ accessory: HMAccessory) -> [String] {
+    return accessory.services.compactMap { characteristic($0, HMCharacteristicTypeName)?.value as? String }
+  }
+
+  func refresh() { refresh {} }
+
+  /// Asks everything again. `done` runs once they've all answered, or after 5 seconds.
+  func refresh(_ done: @escaping () -> Void) {
+    guard let home = current else {
+      emit()
+      return done()
+    }
     home.delegate = self
+    let wait = DispatchGroup()
     for service in services() {
       service.accessory?.delegate = self
       let id = service.uniqueIdentifier
-      for type in [HMCharacteristicTypePowerState, HMCharacteristicTypeBrightness] {
+      for type in readTypes {
         guard let c = characteristic(service, type) else { continue }
+        wait.enter()
         c.readValue { [weak self] error in
-          guard let self = self else { return }
-          if type == HMCharacteristicTypePowerState {
-            if error == nil { self.silent.remove(id) } else { self.silent.insert(id) }
+          if let self = self {
+            if type == HMCharacteristicTypePowerState {
+              if error == nil { self.silent.remove(id) } else { self.silent.insert(id) }
+            }
+            self.emit()
           }
-          self.emit()
+          wait.leave()
         }
         // Hear about changes made from Apple Home, Siri or a switch on the wall.
         if !watching.contains(c.uniqueIdentifier), c.properties.contains(HMCharacteristicPropertySupportsEventNotification) {
@@ -138,6 +157,14 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
       }
     }
     emit()
+    let once = Once()
+    let finish: () -> Void = {
+      if once.ran { return }
+      once.ran = true
+      done()
+    }
+    wait.notify(queue: .main, execute: finish)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: finish)
   }
 
   /// Sends the whole picture to the app, at most about seven times a second.
@@ -173,12 +200,25 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
         "on": (characteristic(s, HMCharacteristicTypePowerState)?.value as? NSNumber)?.boolValue ?? false,
       ]
       if let b = characteristic(s, HMCharacteristicTypeBrightness) { row["brightness"] = (b.value as? NSNumber)?.intValue ?? 100 }
+      if let h = characteristic(s, HMCharacteristicTypeHue), let sat = characteristic(s, HMCharacteristicTypeSaturation) {
+        row["hue"] = (h.value as? NSNumber)?.doubleValue ?? 0
+        row["sat"] = (sat.value as? NSNumber)?.doubleValue ?? 0
+      }
+      if let t = characteristic(s, HMCharacteristicTypeColorTemperature) {
+        row["temp"] = (t.value as? NSNumber)?.doubleValue ?? 370
+        row["tempMin"] = t.metadata?.minimumValue?.doubleValue ?? 153
+        row["tempMax"] = t.metadata?.maximumValue?.doubleValue ?? 500
+      }
+      row["maker"] = s.accessory?.manufacturer ?? ""
+      var names = [s.name]
+      if let accessory = s.accessory { names += [accessory.name] + factoryNames(accessory) }
+      row["names"] = names
       return row
     }
     let timers: [[String: Any]] = denTimers().map { t in
       var row: [String: Any] = [
         "name": t.name,
-        "deviceId": target(of: t)?.uuidString ?? "",
+        "deviceIds": targets(of: t).map { $0.uuidString },
         "fireAt": t.fireDate.timeIntervalSince1970 * 1000,
         "enabled": t.isEnabled,
       ]
@@ -196,18 +236,25 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
 
   // MARK: Switching
 
-  private func write(_ ids: [String], _ type: String, _ value: Any, _ done: @escaping ([String]) -> Void) {
+  private struct Change {
+    let id: String
+    let type: String
+    let value: NSNumber
+  }
+
+  /// Sends every change at once. Calls back with the ids that didn't take one.
+  private func write(_ changes: [Change], _ done: @escaping ([String]) -> Void) {
     let wait = DispatchGroup()
     let failed = Failures()
-    for id in ids {
-      guard let s = service(id), let c = characteristic(s, type) else {
-        failed.ids.append(id)
+    for change in changes {
+      guard let s = service(change.id), let c = characteristic(s, change.type) else {
+        failed.ids.insert(change.id)
         continue
       }
       wait.enter()
-      c.writeValue(value) { [weak self] error in
+      c.writeValue(change.value) { [weak self] error in
         if error != nil {
-          failed.ids.append(id)
+          failed.ids.insert(change.id)
           self?.silent.insert(s.uniqueIdentifier)
         } else {
           self?.silent.remove(s.uniqueIdentifier)
@@ -217,16 +264,50 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
     }
     wait.notify(queue: .main) { [weak self] in
       self?.emit()
-      done(failed.ids)
+      done(Array(failed.ids))
     }
   }
 
   func setPower(_ ids: [String], on: Bool, done: @escaping ([String]) -> Void) {
-    write(ids, HMCharacteristicTypePowerState, NSNumber(value: on), done)
+    write(ids.map { Change(id: $0, type: HMCharacteristicTypePowerState, value: NSNumber(value: on)) }, done)
   }
 
   func setBrightness(_ ids: [String], level: Int, done: @escaping ([String]) -> Void) {
-    write(ids, HMCharacteristicTypeBrightness, NSNumber(value: max(1, min(100, level))), done)
+    write(ids.map { Change(id: $0, type: HMCharacteristicTypeBrightness, value: NSNumber(value: max(1, min(100, level)))) }, done)
+  }
+
+  func setColor(_ ids: [String], hues: [Double], sats: [Double], done: @escaping ([String]) -> Void) {
+    var changes: [Change] = []
+    for (i, id) in ids.enumerated() where i < hues.count && i < sats.count {
+      let hue: Double = max(0, min(360, hues[i].rounded()))
+      let sat: Double = max(0, min(100, sats[i].rounded()))
+      changes.append(Change(id: id, type: HMCharacteristicTypeHue, value: NSNumber(value: hue)))
+      changes.append(Change(id: id, type: HMCharacteristicTypeSaturation, value: NSNumber(value: sat)))
+    }
+    write(changes, done)
+  }
+
+  func setWhite(_ ids: [String], mireds: Int, done: @escaping ([String]) -> Void) {
+    let changes: [Change] = ids.map { id in
+      var value = Double(mireds)
+      // Stay inside what this light can do.
+      if let s = service(id), let range = characteristic(s, HMCharacteristicTypeColorTemperature)?.metadata {
+        let lowest: Double = range.minimumValue?.doubleValue ?? value
+        let highest: Double = range.maximumValue?.doubleValue ?? value
+        value = max(lowest, min(highest, value))
+      }
+      return Change(id: id, type: HMCharacteristicTypeColorTemperature, value: NSNumber(value: Int(value)))
+    }
+    write(changes) { [weak self] failed in
+      // Its hue and saturation follow the white, but Apple Home only knows once it asks.
+      for id in ids {
+        guard let self = self, let s = self.service(id) else { continue }
+        for type in [HMCharacteristicTypeHue, HMCharacteristicTypeSaturation] {
+          self.characteristic(s, type)?.readValue { [weak self] _ in self?.emit() }
+        }
+      }
+      done(failed)
+    }
   }
 
   func cycle(_ id: String, done: @escaping (String) -> Void) {
@@ -254,14 +335,23 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
     return (current?.triggers ?? []).compactMap { $0 as? HMTimerTrigger }.filter { $0.name.hasPrefix(prefix) }
   }
 
-  /// The light or plug a Den timer turns off.
-  private func target(of trigger: HMTrigger) -> UUID? {
+  /// The lights or plugs a Den timer turns off.
+  private func targets(of trigger: HMTrigger) -> [UUID] {
+    var found: [UUID] = []
     for set in trigger.actionSets {
       for action in set.actions {
-        if let write = action as? HMCharacteristicWriteAction<NSCopying> { return write.characteristic.service?.uniqueIdentifier }
+        if let write = action as? HMCharacteristicWriteAction<NSCopying>, let id = write.characteristic.service?.uniqueIdentifier { found.append(id) }
       }
     }
-    return nil
+    return found
+  }
+
+  private func touches(_ trigger: HMTrigger, _ ids: [String]) -> Bool {
+    return targets(of: trigger).contains(where: { ids.contains($0.uuidString) })
+  }
+
+  private func timers(for ids: [String]) -> [HMTimerTrigger] {
+    return denTimers().filter { touches($0, ids) }
   }
 
   private func remove(_ triggers: [HMTimerTrigger], _ done: @escaping () -> Void) {
@@ -284,16 +374,20 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
     }
   }
 
-  func clearOffTimer(id: String, done: @escaping () -> Void) {
-    remove(denTimers().filter { target(of: $0)?.uuidString == id }, done)
+  func clearOffTimer(ids: [String], done: @escaping () -> Void) {
+    remove(timers(for: ids), done)
   }
 
-  func setOffTimer(name: String, id: String, fireAt: Date, done: @escaping (String) -> Void) {
-    guard let home = current, let s = service(id), let power = characteristic(s, HMCharacteristicTypePowerState) else {
-      return done("Den can't find that plug in Apple Home")
+  func setOffTimer(name: String, ids: [String], fireAt: Date, done: @escaping (String) -> Void) {
+    var switches: [HMCharacteristic] = []
+    for id in ids {
+      if let s = service(id), let power = characteristic(s, HMCharacteristicTypePowerState) { switches.append(power) }
     }
-    // The device's old timer goes first, and any other one that has the same name.
-    let old = denTimers().filter { target(of: $0)?.uuidString == id || $0.name == name }
+    guard let home = current, !switches.isEmpty else {
+      return done("Den can't find that in Apple Home")
+    }
+    // The old timers for these go first, and any other one that has the same name.
+    let old = denTimers().filter { $0.name == name || touches($0, ids) }
     saving.insert(name)
     remove(old) { [weak self] in
       guard let self = self else { return done("Den was closed") }
@@ -308,8 +402,7 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
       let build: () -> Void = {
         home.addActionSet(withName: name) { set, error in
           guard let set = set else { return fail(nil, nil, error) }
-          let off = HMCharacteristicWriteAction(characteristic: power, targetValue: NSNumber(value: false))
-          set.addAction(off) { error in
+          self.addOffs(switches, to: set) { error in
             if error != nil { return fail(set, nil, error) }
             let trigger = HMTimerTrigger(name: name, fireDate: fireAt, recurrence: nil)
             home.addTrigger(trigger) { error in
@@ -328,6 +421,16 @@ final class HomeBox: NSObject, HMHomeManagerDelegate, HMHomeDelegate, HMAccessor
         }
       }
       if let leftover = leftover { home.removeActionSet(leftover) { _ in build() } } else { build() }
+    }
+  }
+
+  /// Adds "turn off" for each switch, one after the other.
+  private func addOffs(_ switches: [HMCharacteristic], to set: HMActionSet, done: @escaping (Error?) -> Void) {
+    guard let next = switches.first else { return done(nil) }
+    let off = HMCharacteristicWriteAction(characteristic: next, targetValue: NSNumber(value: false))
+    set.addAction(off) { [weak self] error in
+      guard error == nil, let self = self else { return done(error) }
+      self.addOffs(Array(switches.dropFirst()), to: set, done: done)
     }
   }
 

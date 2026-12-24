@@ -15,12 +15,30 @@ export type HomeDevice = {
   on: boolean;
   /** 1–100, or null when it can't dim. */
   brightness: number | null;
+  /** 0–360 and 0–100, or null when it can't change color. */
+  hue: number | null;
+  sat: number | null;
+  /** Its white, in mireds (Apple's unit: lower is cooler), and how far it reaches. null = no whites. */
+  temp: number | null;
+  tempMin: number | null;
+  tempMax: number | null;
+  /** Who made it ("Signify Netherlands B.V." is Philips Hue). */
+  maker: string;
+  /** Every name Apple Home knows it by, for finding it on the Hue Bridge. */
+  names: string[];
 };
+
+/** What one light is showing: a color, or a white (in kelvin). */
+export type Look = { h: number; s: number } | { k: number };
+
+/** Saved colors for one folder. Each light's key, with its look and brightness. */
+export type Scene = { id: string; lights: Record<string, { look: Look; level: number }> };
 
 /** An off timer Den saved in Apple Home. The home hub (Apple TV) runs it. */
 export type HomeTimer = {
   name: string;
-  deviceId: string;
+  /** Everything it turns off (a folder has several). */
+  deviceIds: string[];
   fireAt: number;
   enabled: boolean;
   firedAt: number | null;
@@ -49,6 +67,11 @@ export type Tile = {
   hidden: boolean;
   /** Outlets only: offered under "Where" when you charge something. */
   charger: boolean;
+  /** Turned off by "All off". null = real lights yes, lights on a smart outlet no. */
+  allOff: boolean | null;
+  scenes: Scene[];
+  /** How fast Play fades, 1–10. */
+  speed: number;
 };
 
 /**
@@ -102,13 +125,22 @@ export type Charge = {
 
 export type SleepRun = { light: string; startedAt: number; offAt: number; timer: 'ok' | 'failed' | 'none' };
 
+/** Minutes per 1% this iPhone or iPad takes: below 50%, 50–80%, and above 80%. null = not learned yet. */
+export type Rates = [number | null, number | null, number | null];
+
+/** This device's battery during the charge that's running, and what was known before it. */
+export type Track = { plug: string; startedAt: number; base: Rates; points: { at: number; level: number }[] };
+
 /** Kept on this device only. */
 export type Local = {
   /** Which Apple id each device key has on this iPhone or iPad. */
   ids: Record<string, string>;
   charges: Charge[];
   sleep: SleepRun | null;
-  /** The last battery level you set for each charger. */
-  lastLevel: Record<string, number>;
   lastPlug: string | null;
+  /** What Den has learned about this device's charging speed, for each plug. */
+  rates: Record<string, Rates>;
+  track: Track | null;
+  /** Hue lights you matched by hand: device key → the light's id on the bridge. */
+  hueMap: Record<string, string>;
 };

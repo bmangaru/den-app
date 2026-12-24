@@ -16,7 +16,7 @@ import { Button, SectionLabel } from './ui';
 
 /** "What are you charging?": the sheet on iPhone, and the left side of the iPad page. */
 export default function ChargePanel({ device, go, onStarted, tileColor = C.card }: { device?: string; go: Go; onStarted: (c: Charger, plug: string) => void; tileColor?: string }) {
-  const { layout, byKey, charges, battery, now, local, startCharge, starting, edit, say } = useDen();
+  const { layout, byKey, charges, battery, now, local, startCharge, starting, edit, say, reach } = useDen();
   const chargers = layout.chargers;
   const plugs = chargePlugs(layout, byKey);
   const [id, setId] = useState(device ?? chargers[0]?.id);
@@ -30,8 +30,11 @@ export default function ChargePanel({ device, go, onStarted, tileColor = C.card 
   if (!c) return null;
   const where = plugs.find((p) => p.tile.refs[0] === plug) ?? plugs[0];
   const key = where?.tile.refs[0];
-  const start = Math.min(c.stop - 1, level ?? local.lastLevel[c.id] ?? 45);
+  // The battery starts empty, so a leftover number never looks like a real reading.
+  const unset = c.mode === 'level' && level == null;
+  const start = Math.min(c.stop - 1, level ?? 0);
   const mins = minutesFor(c, start);
+  const about = c.mode === 'auto' && key ? reach(key, c.stop) : null;
   const running = charges.find((x) => x.plug === key);
   const me = battery?.pad ? 'This iPad' : 'This iPhone';
 
@@ -129,14 +132,14 @@ export default function ChargePanel({ device, go, onStarted, tileColor = C.card 
         <View style={{ gap: 8 }}>
           <View style={st.line}>
             <Text style={st.ask}>{c.mode === 'auto' ? me : 'Battery now'}</Text>
-            <Text style={st.percent}>{c.mode === 'auto' ? (battery && battery.level >= 0 ? `${battery.level}%` : '–') : `${start}%`}</Text>
+            {unset ? <Text style={[st.ask, { color: C.sub, lineHeight: 34 }]}>Set your battery</Text> : <Text style={st.percent}>{c.mode === 'auto' ? (battery && battery.level >= 0 ? `${battery.level}%` : '–') : `${start}%`}</Text>}
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
             <View style={{ flex: 1 }}>
               <DragBar
                 label="Battery now"
                 value={c.mode === 'auto' ? Math.max(0, battery?.level ?? 0) : start}
-                min={0}
+                min={c.mode === 'level' ? 1 : 0}
                 max={c.mode === 'auto' ? 100 : c.stop - 1}
                 color={C.green}
                 stop={c.stop}
@@ -149,25 +152,20 @@ export default function ChargePanel({ device, go, onStarted, tileColor = C.card 
             </View>
             <View style={st.nub} />
           </View>
+          {c.mode === 'level' ? <Text style={[st.small, { fontSize: 13, paddingHorizontal: 4 }]}>Check your battery widget, then drag the bar to match.</Text> : null}
         </View>
       ) : null}
 
       <View style={{ alignItems: 'center', gap: 2 }}>
         <Text style={st.small}>Turns off at</Text>
-        <Text style={st.big}>{mins == null ? `${c.stop}%` : clock(offTime(now, mins))}</Text>
-        <Text style={st.small}>{mins == null ? 'Using your automation' : c.mode === 'time' ? `${duration(mins)} from now` : `${duration(mins)} from now, about ${c.stop}%`}</Text>
+        <Text style={st.big}>{unset ? '–:––' : about != null ? `~${clock(about)}` : mins == null ? `${c.stop}%` : clock(offTime(now, mins))}</Text>
+        <Text style={st.small}>{unset ? 'Drag the bar first' : about != null ? `About ${c.stop}%, using your automation` : mins == null ? 'Using your automation' : c.mode === 'time' ? `${duration(mins)} from now` : `${duration(mins)} from now, about ${c.stop}%`}</Text>
       </View>
 
-      <Button label={starting ? 'Starting…' : 'Start charging'} kind="go" disabled={!!starting || !plugs.length} onPress={begin} />
+      <Button label={starting ? 'Starting…' : 'Start charging'} kind="go" disabled={!!starting || !plugs.length || unset} onPress={begin} />
     </View>
   );
 }
-
-/** What a running charge says on its row. */
-export function chargeLine(c: { offAt: number | null; stop: number }) {
-  return c.offAt == null ? `Stops at ${c.stop}%` : `Off at ${clock(c.offAt)}`;
-}
-
 
 const st = StyleSheet.create({
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

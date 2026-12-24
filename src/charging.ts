@@ -68,7 +68,7 @@ export function settleCharges(charges: Charge[], byKey: Map<string, Keyed>, time
       out.charges.push(c);
       continue;
     }
-    const timer = timers.find((t) => t.deviceId === d.id);
+    const timer = timers.find((t) => t.deviceIds.includes(d.id));
     if (!d.on) {
       if (timer && timer.fireAt > now) out.clear.push(c.plug);
       continue;
@@ -95,7 +95,7 @@ export function settleSleep(run: SleepRun | null, byKey: Map<string, Keyed>, tim
   // You turned it off early: the routine is over (its timer would only turn off a light that's off).
   if (!d.on) return { run: null, turnOff: false };
   if (now < run.offAt) return { run, turnOff: false };
-  const timer = timers.find((t) => t.deviceId === d.id);
+  const timer = timers.find((t) => t.deviceIds.includes(d.id));
   const missed = d.on && (run.timer !== 'ok' || (!!timer && timer.firedAt == null));
   if (missed && run.timer === 'ok' && now - run.offAt < MIN) return { run, turnOff: false };
   return { run: null, turnOff: missed };

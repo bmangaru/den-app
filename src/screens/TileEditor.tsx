@@ -8,7 +8,7 @@ import { Button, Card, Chip, Divider, Pill, SectionLabel } from '../components/u
 import { useDen } from '../den';
 import * as haptic from '../haptics';
 import { TILE_ICONS } from '../icons';
-import { deleteFolder, findTile, newId, patchTile, saveFolder } from '../layout';
+import { deleteFolder, inAllOff, findTile, newId, patchTile, saveFolder, viewTile } from '../layout';
 import { C } from '../theme';
 import type { Section, Tile } from '../types';
 
@@ -16,10 +16,12 @@ import type { Section, Tile } from '../types';
 export default function TileEditor({ id, section, go }: { id: string | null; section: Section; go: Go }) {
   const { layout, byKey, edit, say } = useDen();
   const [draft, setDraft] = useState<Tile>(
-    () => (id ? findTile(layout, id)?.tile : null) ?? { id: `f:${newId()}`, name: '', icon: section === 'lights' ? 'bulb' : 'plug', color: section === 'lights' ? 'orange' : 'blue', refs: [], folder: true, hidden: false, charger: false },
+    () => (id ? findTile(layout, id)?.tile : null) ?? { id: `f:${newId()}`, name: '', icon: section === 'lights' ? 'bulb' : 'plug', color: section === 'lights' ? 'orange' : 'blue', refs: [], folder: true, hidden: false, charger: false, allOff: null, scenes: [], speed: 4 },
   );
   const [place, setPlace] = useState<Section>(section);
   const patch = (p: Partial<Tile>) => setDraft((d) => ({ ...d, ...p }));
+  const now = viewTile(draft, place, byKey);
+  const everyOff = now ? inAllOff(now) : (draft.allOff ?? true);
   const apple = byKey.get(draft.refs[0])?.name ?? '';
 
   // Everything that could go in this folder: this section's devices, hidden ones too.
@@ -104,6 +106,24 @@ export default function TileEditor({ id, section, go }: { id: string | null; sec
           ) : null}
         </View>
       )}
+
+      {place === 'lights' ? (
+        <View style={{ gap: 6 }}>
+          <Card>
+            <View style={st.row}>
+              <Text style={[st.name, { flex: 1 }]}>Turn off with All off</Text>
+              <Switch
+                value={everyOff}
+                onValueChange={(allOff) => {
+                  haptic.tick();
+                  patch({ allOff });
+                }}
+                trackColor={{ true: C.green, false: '#3A424E' }}
+              />
+            </View>
+          </Card>
+        </View>
+      ) : null}
 
       {draft.folder && id ? (
         <Button

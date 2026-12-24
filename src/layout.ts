@@ -1,6 +1,7 @@
 import type { ColorKey, IconKey } from './icons';
 import type { Keyed } from './keys';
-import type { Charger, Layout, Section, Tile } from './types';
+import { lookOf, paint } from './color';
+import type { Charger, Layout, Scene, Section, Tile } from './types';
 
 export const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -46,7 +47,7 @@ export function singleTile(d: Keyed, section: Section): Tile {
   // "Downstairs Charger" → "Downstairs": the page already says it's for charging.
   if (isCharger(d)) name = d.name.replace(/\s*charger$/i, '').trim() || null;
   if (/gradient/i.test(d.name)) name = 'TV Gradient';
-  return { id: `d:${d.key}`, name, icon: guessIcon(`${d.room} ${d.name}`, section), color: colorFor(section), refs: [d.key], folder: false, hidden: false, charger: section === 'outlets' && isCharger(d) };
+  return { id: `d:${d.key}`, name, icon: guessIcon(`${d.room} ${d.name}`, section), color: colorFor(section), refs: [d.key], folder: false, hidden: false, charger: section === 'outlets' && isCharger(d), allOff: null, scenes: [], speed: 4 };
 }
 
 /** The layout on a brand-new install: rooms with several bulbs become folders. */
@@ -68,6 +69,9 @@ export function seedLayout(devices: Keyed[]): Layout {
       // The old LIFX bulbs start hidden; Setup brings them back.
       hidden: /lifx/i.test(room),
       charger: false,
+      allOff: null,
+      scenes: [],
+      speed: 4,
     });
   }
   for (const d of devices) {
@@ -108,7 +112,14 @@ export type TileView = {
   /** Average brightness of what can dim, or null. */
   level: number | null;
   sub: string;
+  /** It can dim or change color, so tapping it opens it and a power button switches it. */
+  adjust: boolean;
+  /** What its lights look like now, one color each, while it's on. */
+  paints: string[];
 };
+
+/** Something you can change besides on and off. */
+export const canAdjust = (d: Keyed) => d.brightness != null || d.hue != null || d.temp != null;
 
 export function viewTile(tile: Tile, section: Section, byKey: Map<string, Keyed>): TileView | null {
   const devices = tile.refs.map((r) => byKey.get(r)).filter((d): d is Keyed => !!d);
@@ -120,12 +131,9 @@ export function viewTile(tile: Tile, section: Section, byKey: Map<string, Keyed>
   const on = lit.length > 0;
   let sub = 'Off';
   if (!up.length) sub = 'No response';
-  else if (on) {
-    const amount = level != null ? `${level}%` : 'On';
-    const noun = section === 'lights' ? 'light' : 'outlet';
-    sub = devices.length > 1 ? `${lit.length} ${noun}${lit.length === 1 ? '' : 's'}, ${amount}` : amount;
-  }
-  return { tile, section, name: tile.name ?? devices[0].name, devices, reachable: up.length > 0, on, level, sub };
+  else if (on) sub = level != null ? `${level}%` : 'On';
+  const paints = lit.map((d) => paint(d.white != null ? { k: d.white } : lookOf(d))).filter((p): p is string => !!p);
+  return { tile, section, name: tile.name ?? devices[0].name, devices, reachable: up.length > 0, on, level, sub, adjust: up.some(canAdjust), paints };
 }
 
 export function viewSection(layout: Layout, section: Section, byKey: Map<string, Keyed>, hidden = false): TileView[] {
@@ -184,6 +192,9 @@ export function deleteFolder(layout: Layout, id: string, byKey: Map<string, Keye
   return saveFolder(layout, found.section, { ...found.tile, refs: [] }, byKey);
 }
 
+/** Does "All off" turn this one off? Lights on a smart outlet have their own schedule, so not unless you say so. */
+export const inAllOff = (v: TileView) => v.tile.allOff ?? v.devices.some((d) => d.kind === 'light');
+
 /** The plugs offered under "Where". */
 export function chargePlugs(layout: Layout, byKey: Map<string, Keyed>): TileView[] {
   return layout.outlets
@@ -206,6 +217,9 @@ export function readLayout(raw: unknown): Layout | null {
     folder: !!t?.folder,
     hidden: !!t?.hidden,
     charger: !!t?.charger,
+    allOff: typeof t?.allOff === 'boolean' ? t.allOff : null,
+    scenes: Array.isArray(t?.scenes) ? t.scenes.filter((x: any): x is Scene => !!x && typeof x.id === 'string' && !!x.lights && typeof x.lights === 'object') : [],
+    speed: Math.max(1, Math.min(10, Math.round(Number(t?.speed) || 4))),
   });
   return {
     v: 1,

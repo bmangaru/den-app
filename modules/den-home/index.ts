@@ -1,11 +1,11 @@
 import { requireOptionalNativeModule } from 'expo';
 import { Platform } from 'react-native';
-import { DEMO } from '../../src/demo';
+import { DEMO, demoBridge } from '../../src/demo';
 import type { Snapshot } from '../../src/types';
 
 type Sub = { remove(): void };
 export type Battery = { level: number; charging: boolean; pad: boolean };
-export type AirPodsReport = { levels: number[]; report: string };
+export type HueAnswer = { status: number; text: string };
 
 /** Den's native side (modules/den-home/ios). */
 type NativeModule = {
@@ -15,11 +15,15 @@ type NativeModule = {
   refresh(): Promise<void>;
   setPower(ids: string[], on: boolean): Promise<string[]>;
   setBrightness(ids: string[], level: number): Promise<string[]>;
+  setColor(ids: string[], hues: number[], sats: number[]): Promise<string[]>;
+  setWhite(ids: string[], mireds: number): Promise<string[]>;
   cycle(id: string): Promise<string>;
-  setOffTimer(name: string, id: string, fireAtMs: number): Promise<string>;
-  clearOffTimer(id: string): Promise<void>;
+  setOffTimer(name: string, ids: string[], fireAtMs: number): Promise<string>;
+  clearOffTimer(ids: string[]): Promise<void>;
   battery(): Promise<Battery>;
-  testAirPods(): Promise<AirPodsReport>;
+  hueSend(host: string, bridgeId: string, method: string, path: string, key: string, body: string): Promise<HueAnswer>;
+  secretRead(name: string): string;
+  secretWrite(name: string, text: string): void;
   cloudRead(): string;
   cloudWrite(text: string): void;
   cloudOn(): boolean;
@@ -45,14 +49,18 @@ function demoModule(): NativeModule {
       return { remove() {} };
     }) as NativeModule['addListener'],
     start: async () => tell(snap),
-    refresh: async () => tell(snap),
+    refresh: async () => (await wait(600), tell(snap)),
     setPower: async (ids, on) => (change(ids, { on }), []),
     setBrightness: async (ids, brightness) => (change(ids, { brightness }), []),
+    setColor: async (ids, hues, sats) => (ids.forEach((id, i) => change([id], { hue: hues[i], sat: sats[i] })), []),
+    setWhite: async (ids, temp) => (change(ids, { temp }), []),
     cycle: async (id) => (change([id], { on: false }), await wait(300), change([id], { on: true }), ''),
-    setOffTimer: async (name, deviceId, fireAt) => ((snap = { ...snap, timers: [...snap.timers.filter((t) => t.deviceId !== deviceId), { name, deviceId, fireAt, enabled: true, firedAt: null }] }), tell(snap), ''),
-    clearOffTimer: async (id) => ((snap = { ...snap, timers: snap.timers.filter((t) => t.deviceId !== id) }), tell(snap)),
+    setOffTimer: async (name, deviceIds, fireAt) => (await wait(300), (snap = { ...snap, timers: [...snap.timers.filter((t) => !t.deviceIds.some((d) => deviceIds.includes(d))), { name, deviceIds, fireAt, enabled: true, firedAt: null }] }), tell(snap), ''),
+    clearOffTimer: async (ids) => ((snap = { ...snap, timers: snap.timers.filter((t) => !t.deviceIds.some((d) => ids.includes(d))) }), tell(snap)),
     battery: async () => ({ level: 62, charging: true, pad: false }),
-    testAirPods: async () => (await wait(800), { levels: [], report: 'Only works on an iPhone or iPad' }),
+    hueSend: async (_host, _id, method, path, _key, body) => (await wait(150), demoBridge(method, path, body)),
+    secretRead: () => '',
+    secretWrite: () => {},
     cloudRead: () => '',
     cloudWrite: () => {},
     cloudOn: () => true,
